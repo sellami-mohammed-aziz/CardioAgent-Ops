@@ -1,0 +1,50 @@
+[
+  {
+    "id": "esc-2021-vhd-01",
+    "title": "Directives ESC 2021 - Auscultation des Souffles Cardiaques et Insuffisance Mitrale",
+    "content": "Un souffle holo-systolique apexien irradiant vers l'aisselle est la caractéristique clinique majeure de l'insuffisance mitrale (IM). L'examen phonocardiographique (PCG) permet de quantifier la durée du souffle et l'amplitude des bruits B1 et B2.",
+    "source": "ESC Guidelines for the management of valvular heart disease 2021",
+    "category": "Valvulopathies - Insuffisance Mitrale",
+    "keywords": ["souffle", "holosystolique", "apexien", "aisselle", "insuffisance mitrale", "B1", "B2"]
+  },
+  {
+    "id": "esc-2021-vhd-02",
+    "title": "Directives ESC 2021 - Examen Clinique Cardiaque & Auscultation PCG",
+    "content": "Les anomalies acoustiques du premier bruit (B1) et l'apparition d'un troisième bruit (B3) ou d'un quatrième bruit (B4) nécessitent une confirmation systématique par Échocardiographie Transthoracique (ETT) pour évaluer la fraction d'éjection ventriculaire gauche (FEVG).",
+    "source": "European Heart Journal - ESC Guidelines 2021",
+    "category": "Auscultation & PCG",
+    "keywords": ["B1", "B3", "B4", "auscultation", "ETT", "échocardiographie", "FEVG"]
+  },
+  {
+    "id": "esc-2021-vhd-03",
+    "title": "Recommandations Diagnostic Différentiel Bruits Cardiaques Pathologiques vs Anfonctionnels",
+    "content": "Distinction entre souffle innocent (anfonctionnel) et souffle pathologique : les bruits diastoliques ou les souffles holosystoliques de grade >= 3/6 à l'auscultation sont fortement prédictifs d'une lésion valvulaire sous-jacente exigeant un suivi cardiologique spécialisé.",
+    "source": "Société Européenne de Cardiologie (ESC)",
+    "category": "Diagnostic Différentiel",
+    "keywords": ["souffle innocent", "souffle pathologique", "diastolique", "holosystolique", "grade", "valvulaire"]
+  },
+  {
+    "id": "esc-2021-vhd-04",
+    "title": "Directives ESC 2021 - Rétrécissement Aortique (RA) et Souffle Systolique Éjectionnel",
+    "content": "Le rétrécissement aortique serré se manifeste par un souffle systolique d'éjection crescendodecrescendo maximal au foyer aortique (2ème espace intercostal droit), irradiant vers les carotides. Diminution ou abolition du deuxième bruit cardiaque B2.",
+    "source": "ESC Guidelines on Valvular Heart Disease 2021",
+    "category": "Valvulopathies - Rétrécissement Aortique",
+    "keywords": ["rétrécissement aortique", "souffle éjectionnel", "crescendo", "foyer aortique", "carotides", "B2"]
+  },
+  {
+    "id": "esc-2021-hf-05",
+    "title": "Directives ESC 2023 - Insuffisance Cardiaque Aiguë et Galop B3/B4",
+    "content": "Présence d'un bruit de galop diastolique B3 chez un patient dyspnéique est un signe spécifique de surcharge volémique ventriculaire gauche et de pression de remplissage élevée. Indication d'un traitement diurétique rapide et bilan ETT complet.",
+    "source": "ESC Guidelines for the diagnosis and treatment of acute heart failure 2023",
+    "category": "Insuffisance Cardiaque",
+    "keywords": ["insuffisance cardiaque", "galop B3", "B4", "dyspnée", "surcharge", "ETT"]
+  },
+  {
+    "id": "esc-2023-ie-06",
+    "title": "Directives ESC 2023 - Endocardite Infectieuse et Modifications des Souffles",
+    "content": "L'apparition d'un nouveau souffle régurgitant ou la modification significative d'un souffle preexistant chez un patient fébrile doit faire suspecter immédiatement une endocardite infectieuse (EI) et justifie la réalisation d'hémocultures répétées et d'une ETO.",
+    "source": "ESC Guidelines for the management of infective endocarditis 2023",
+    "category": "Endocardite Infectieuse",
+    "keywords": ["endocardite", "souffle régurgitant", "fièvre", "hémocultures", "ETO"]
+  }
+]

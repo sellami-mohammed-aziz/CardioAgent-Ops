@@ -1,0 +1,46 @@
+version: '3.8'
+
+services:
+  vector-db:
+    build:
+      context: ./vector-db
+      dockerfile: Dockerfile
+    container_name: vector-db
+    ports:
+      - "8002:8000"
+    environment:
+      - QDRANT_IN_MEMORY=true
+      - COLLECTION_NAME=esc_guidelines
+    networks:
+      - docker-network
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+
+  agent-orchestrator:
+    build:
+      context: ./agent-orchestrator
+      dockerfile: Dockerfile
+    container_name: agent-orchestrator
+    ports:
+      - "8000:8000"
+    environment:
+      - LLM_SERVER_URL=http://llm-server:8000
+      - VECTOR_DB_URL=http://vector-db:8000
+      - MOCK_MODE=false
+      - ENABLE_TRACING=true
+      - LANGFUSE_PUBLIC_KEY=${LANGFUSE_PUBLIC_KEY:-pk-lf-mock-key}
+      - LANGFUSE_SECRET_KEY=${LANGFUSE_SECRET_KEY:-sk-lf-mock-key}
+      - LANGFUSE_HOST=${LANGFUSE_HOST:-https://cloud.langfuse.com}
+    depends_on:
+      - vector-db
+    networks:
+      - docker-network
+
+  
+
+networks:
+  docker-network:
+    driver: bridge
