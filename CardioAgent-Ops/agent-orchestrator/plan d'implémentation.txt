@@ -1,0 +1,116 @@
+# Plan d'Implémentation - Service 4 : agent-orchestrator (Réseau Multi-Agents LangGraph)
+
+Construire un microservice complet, robuste et testable de façon autonome pour le **Service 4 (agent-orchestrator)** de la plateforme **CardioAgent-Ops** en utilisant **LangGraph**, **les Guardrails Pydantic**, **FastAPI**, et des **clients RAG / LLM dotés d'un mode Mock / Fallback intelligent**.
+
+---
+
+## Validation Utilisateur Requise
+
+> [!IMPORTANT]
+> **Testabilité Autonome (Standalone)** : Le microservice est conçu pour fonctionner aussi bien dans une architecture Docker Compose complète qu'en mode **100% autonome** (sans nécessiter que les conteneurs `llm-server` et `vector-db` soient démarrés). Lorsque les services aval sont inaccessibles ou que `MOCK_MODE=true`, il bascule automatiquement sur des générateurs Mock médicaux intégrés. Vous pourrez ainsi le tester seul via `pytest`, l'interface Swagger FastAPI ou des requêtes `curl`.
+
+> [!NOTE]
+> **Boucle de Rétroaction LangGraph** : Le graphe d'états intègre une boucle conditionnelle : `Analyste` -> `Cardiologue (RAG)` -> `Auditeur`. Si l'Auditeur détecte des affirmations non étayées ou l'absence d'avertissements légaux (`approved == False`), le flux réoriente le contexte vers le `Cardiologue` avec les remarques de l'auditeur (jusqu'à `max_retries`) avant validation finale.
+
+---
+
+## Modifications Proposées
+
+### 1. Configuration & Dépendances
+
+#### [MODIFIER] [`requirements.txt`](file:///c:/Users/LENOVO/Desktop/Mini%20Projet/agent-orchestrator/requirements.txt)
+- Ajouter `pytest`, `pytest-asyncio`, `pydantic-settings` pour supporter la configuration dynamique et l'exécution immédiate des tests.
+
+#### [NOUVEAU] [`app/config.py`](file:///c:/Users/LENOVO/Desktop/Mini%20Projet/agent-orchestrator/app/config.py)
+- Définir la classe `Settings` avec Pydantic BaseSettings (`LLM_SERVER_URL`, `VECTOR_DB_URL`, `MOCK_MODE`, `MAX_RETRIES`, `TIMEOUT_SECONDS`).
+
+---
+
+### 2. Guardrails & Schémas Pydantic
+
+#### [MODIFIER] [`app/schemas/models.py`](file:///c:/Users/LENOVO/Desktop/Mini%20Projet/agent-orchestrator/app/schemas/models.py)
+- Enrichir les modèles Pydantic pour valider la structure des requêtes et des réponses des agents :
+  - `AudioFeatureContext` : Métriques issues de l'analyse audio (classe prédite, probabilités des 5 algorithmes, durée, résumé MFCC).
+  - `UserRequest` : Requête utilisateur (`question`, `audio_context` optionnel, données patient).
+  - `AnalystOutput` : Structure de sortie de l'agent Analyste (décomposition du problème, points d'attention clinique, mots-clés RAG).
+  - `CardiologistOutput` : Structure de sortie de l'agent Cardiologue (constats, corrélation avec directives ESC, score de confiance, avertissement médical).
+  - `AuditOutput` : Structure de sortie de l'agent Auditeur (statut `approved`, contrôles de conformité, notes de révision).
+  - `OrchestrationResponse` : Réponse finale validée retournée par l'endpoint `/orchestrate`.
+
+---
+
+### 3. Clients LLM & Base Vectorielle (avec Mode Standalone / Mock)
+
+#### [MODIFIER] [`app/clients/llm_client.py`](file:///c:/Users/LENOVO/Desktop/Mini%20Projet/agent-orchestrator/app/clients/llm_client.py)
+- Implémenter `LLMClient` avec basculement automatique sur un `MockLLMClient` en cas d'erreur de connexion HTTP ou si `MOCK_MODE=True`.
+- Supporter la génération de texte et l'extraction structurée guidée par Pydantic.
+
+#### [MODIFIER] [`app/clients/vector_db_client.py`](file:///c:/Users/LENOVO/Desktop/Mini%20Projet/agent-orchestrator/app/clients/vector_db_client.py)
+- Implémenter `VectorDBClient` interrogeant l'endpoint `/search` de la base vectorielle avec basculement automatique sur `MockVectorDBClient` contenant des recommandations authentiques de la Société Européenne de Cardiologie (ESC) sur l'auscultation cardiaque.
+
+---
+
+### 4. Réseau d'Agents & Graphe LangGraph
+
+#### [MODIFIER] [`app/agents/analyst.py`](file:///c:/Users/LENOVO/Desktop/Mini%20Projet/agent-orchestrator/app/agents/analyst.py)
+- Agent Analyste : Traite la demande et les données audio, extrait les caractéristiques cliniques et formule les requêtes de recherche RAG.
+
+#### [MODIFIER] [`app/agents/cardiologist.py`](file:///c:/Users/LENOVO/Desktop/Mini%20Projet/agent-orchestrator/app/agents/cardiologist.py)
+- Agent Cardiologue RAG : Interroge `vector-db` pour récupérer le contexte ESC, synthétise l'analyse médicale et applique la validation Pydantic.
+
+#### [MODIFIER] [`app/agents/auditor.py`](file:///c:/Users/LENOVO/Desktop/Mini%20Projet/agent-orchestrator/app/agents/auditor.py)
+- Agent Auditeur : Évalue la cohérence de l'analyse, vérifie l'ancrage factuel dans le RAG et produit un rapport `AuditOutput`.
+
+#### [MODIFIER] [`app/graph/state.py`](file:///c:/Users/LENOVO/Desktop/Mini%20Projet/agent-orchestrator/app/graph/state.py)
+- Définir `AgentState` complet contenant `question`, `audio_context`, `analyst_output`, `retrieved_documents`, `cardiologist_output`, `audit_output`, `approved`, `retry_count`, `audit_feedback`, `errors`.
+
+#### [MODIFIER] [`app/graph/workflow.py`](file:///c:/Users/LENOVO/Desktop/Mini%20Projet/agent-orchestrator/app/graph/workflow.py)
+- Implémenter le `StateGraph` LangGraph avec arête conditionnelle après l'Auditeur :
+  - `Analyst` -> `Cardiologist` -> `Auditor`
+  - Condition après `Auditor` :
+    - Si `approved == True` ou `retry_count >= MAX_RETRIES` -> `END`
+    - Si `approved == False` -> Retour à `Cardiologist` avec `audit_feedback` pour révision.
+
+---
+
+### 5. Exposition API FastAPI & Docker
+
+#### [MODIFIER] [`app/main.py`](file:///c:/Users/LENOVO/Desktop/Mini%20Projet/agent-orchestrator/app/main.py)
+- Refactoriser l'application FastAPI :
+  - Chargement de la configuration depuis `app.config.settings`.
+  - Endpoint `/health` retournant le statut du service, du mode mock et de la connectivité.
+  - Endpoint `/orchestrate` recevant `UserRequest`, exécutant le graphe de manière asynchrone et retournant `OrchestrationResponse`.
+  - Gestion globale des erreurs et des validations.
+
+#### [MODIFIER] [`Dockerfile`](file:///c:/Users/LENOVO/Desktop/Mini%20Projet/agent-orchestrator/Dockerfile)
+- Mettre à jour le Dockerfile pour garantir la compatibilité et les variables d'environnement par défaut.
+
+---
+
+### 6. Suite de Tests Automatisés (Pytest)
+
+#### [NOUVEAU] [`tests/__init__.py`](file:///c:/Users/LENOVO/Desktop/Mini%20Projet/agent-orchestrator/tests/__init__.py)
+#### [NOUVEAU] [`tests/test_agents.py`](file:///c:/Users/LENOVO/Desktop/Mini%20Projet/agent-orchestrator/tests/test_agents.py)
+- Tests unitaires des agents Analyste, Cardiologue et Auditeur.
+#### [NOUVEAU] [`tests/test_guardrails.py`](file:///c:/Users/LENOVO/Desktop/Mini%20Projet/agent-orchestrator/tests/test_guardrails.py)
+- Tests des modèles Pydantic, des règles de validation et des cas limites.
+#### [NOUVEAU] [`tests/test_workflow.py`](file:///c:/Users/LENOVO/Desktop/Mini%20Projet/agent-orchestrator/tests/test_workflow.py)
+- Tests d'intégration du graphe d'états LangGraph et de la boucle de rétroaction de l'Auditeur.
+#### [NOUVEAU] [`tests/test_api.py`](file:///c:/Users/LENOVO/Desktop/Mini%20Projet/agent-orchestrator/tests/test_api.py)
+- Tests des endpoints FastAPI (`/health`, `/orchestrate`) en mode autonome via `TestClient`.
+
+---
+
+## Plan de Vérification
+
+### Tests Automatisés
+- Exécuter la suite Pytest dans le dossier `agent-orchestrator` :
+  ```bash
+  cd agent-orchestrator
+  python -m pytest -v
+  ```
+
+### Vérification Manuelle
+- Lancer le serveur uvicorn localement : `python -m uvicorn app.main:app --port 8000`
+- Tester la santé via `GET http://localhost:8000/health`
+- Tester l'orchestration via `POST http://localhost:8000/orchestrate` avec un corps JSON de test.

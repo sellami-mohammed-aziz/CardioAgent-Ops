@@ -1,0 +1,20 @@
+services:
+  audio-engine:
+    build:
+      context: ../audio-engine
+      dockerfile: Dockerfile
+    environment:
+      PYTHONUNBUFFERED: "1"
+    ports:
+      - "8001:8000"
+
+  api-gateway:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    environment:
+      AUDIO_ENGINE_URL: http://audio-engine:8000/predict
+    depends_on:
+      - audio-engine
+    ports:
+      - "8000:8000"

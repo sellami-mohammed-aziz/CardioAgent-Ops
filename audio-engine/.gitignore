@@ -1,0 +1,14 @@
+data/
+workdir/
+mlruns/
+mlartifacts/
+mlflow.db
+final_bundle/
+*.npy
+*.pt
+*.joblib
+__pycache__/
+venv/
+.venv/
+.env
+.ipynb_checkpoints/

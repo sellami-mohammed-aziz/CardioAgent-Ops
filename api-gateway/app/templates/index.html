@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="fr">
+    <head>
+        <title>PCG API Gateway</title>
+        <meta charset="UTF-8">
+        <link rel="stylesheet" href="/static/style.css">
+    </head>
+    <body>
+        <div class="card">
+            <h2>Analyse PCG</h2>
+            <p class="subtitle">Service 5 · API Gateway</p>
+            <form id="pcgForm" action="/analyze_pcg" method="post" enctype="multipart/form-data">
+                <div class="dropzone">
+                    <input id="fileInput" type="file" name="file" accept=".wav" required>
+                </div>
+                <div id="fileInfo" class="file-info"></div>
+                <button type="submit">Analyser le fichier</button>
+            </form>
+            <div class="footer">Formats acceptés : .wav</div>
+        </div>
+        <script src="/static/script.js"></script>
+    </body>
+</html>

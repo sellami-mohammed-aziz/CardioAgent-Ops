@@ -1,0 +1,11 @@
+fastapi
+uvicorn[standard]
+python-multipart
+httpx
+librosa
+soundfile
+xgboost
+torch
+joblib
+numpy
+scipy

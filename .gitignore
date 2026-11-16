@@ -1,0 +1,51 @@
+# Environment and secrets
+.env
+.env.*
+!.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.Python
+.venv/
+venv/
+env/
+ENV/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+pip-wheel-metadata/
+*.egg-info/
+
+# IDE and OS files
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+
+# Local databases and MLflow state
+*.db
+mlruns/
+mlartifacts/
+mlflow.db
+
+# Generated ML datasets, features, models, and reports
+audio-engine/data/
+audio-engine/workdir/
+audio-engine/final_bundle/
+audio-engine/app/*.npy
+audio-engine/app/*.pt
+audio-engine/app/*.pth
+audio-engine/app/*.joblib
+audio-engine/app/*.pkl
+
+# Local model files
+llm-server/*.gguf
+llm-server/*.bin
+
+# Logs and local runtime output
+*.log
+docker-compose.override.yml

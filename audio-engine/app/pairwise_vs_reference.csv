@@ -1,0 +1,11 @@
+model,delta_auc_macro_vs_ref,ic95,verdict
+ensemble,0.0278,[0.010 ; 0.063],différence démontrée
+rec_agg_svm,-0.0116,[-0.047 ; 0.029],non démontrée
+cycles_xgb_vote_mfcc,-0.0155,[-0.057 ; 0.001],non démontrée
+dl_resnet18,-0.0288,[-0.059 ; 0.029],non démontrée
+dl_transformer,-0.0631,[-0.101 ; -0.017],différence démontrée
+rec_mfcc26_xgb,-0.075,[-0.130 ; -0.042],différence démontrée
+cycles_xgb_vote_aligned,-0.1091,[-0.145 ; -0.070],différence démontrée
+dl_cnn,-0.1174,[-0.158 ; -0.064],différence démontrée
+rec_agg_dt,-0.1298,[-0.214 ; -0.089],différence démontrée
+seg_stats_only_rf,-0.1383,[-0.219 ; -0.094],différence démontrée

@@ -1,0 +1,44 @@
+* { box-sizing: border-box; margin: 0; padding: 0; }
+
+body {
+    font-family: 'Segoe UI', Arial, sans-serif;
+    min-height: 100vh;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    position: relative;
+    overflow: hidden;
+    background-image: url('/static/bg.jpg');
+    background-size: cover;
+    background-position: center;
+    background-repeat: no-repeat;
+    background-attachment: fixed;
+}
+
+body::before {
+    content: "";
+    position: fixed;
+    inset: 0;
+    background: linear-gradient(135deg, rgba(15,15,26,0.75), rgba(26,26,46,0.75));
+    pointer-events: none;
+    z-index: 0;
+}
+
+.card { background: #ffffff; border-radius: 20px; padding: 40px; width: 380px;
+        box-shadow: 0 20px 50px rgba(0,0,0,0.5); text-align: center; position: relative; z-index: 1; }
+
+.dropzone { border: 2px dashed #c9c9f5; border-radius: 14px; padding: 25px; margin-bottom: 20px;
+            background: #f8f8ff; transition: 0.2s; }
+.dropzone:hover { border-color: #6a5cff; background: #f0f0ff; }
+
+input[type="file"] { width: 100%; font-size: 13px; }
+
+button { width: 100%; padding: 13px; border: none; border-radius: 10px;
+         background: linear-gradient(135deg, #6a5cff, #ff5c8a); color: white;
+         font-size: 15px; font-weight: 600; cursor: pointer; transition: 0.2s; }
+button:hover { opacity: 0.9; transform: translateY(-1px); }
+
+.file-info { margin-bottom: 15px; font-size: 13px; color: #4a4a5a;
+             font-weight: 600; min-height: 18px; word-break: break-all; }
+
+.footer { margin-top: 20px; font-size: 12px; color: #b0b0c0; }

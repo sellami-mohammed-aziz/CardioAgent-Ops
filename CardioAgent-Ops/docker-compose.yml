@@ -1,0 +1,67 @@
+services:
+  vector-db:
+    build:
+      context: ../vector-db
+      dockerfile: Dockerfile
+    container_name: vector-db
+    ports:
+      - "8002:8000"
+    environment:
+      - QDRANT_IN_MEMORY=true
+      - COLLECTION_NAME=esc_guidelines
+    networks:
+      - docker-network
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+
+  agent-orchestrator:
+    build:
+      context: ./agent-orchestrator
+      dockerfile: Dockerfile
+    container_name: agent-orchestrator
+    ports:
+      - "8003:8000"
+    environment:
+      - LLM_SERVER_URL=http://llm-server:11434
+      - LLM_MODEL=${LLM_MODEL:-cardio-llm}
+      - VECTOR_DB_URL=http://vector-db:8000
+      - MOCK_MODE=false
+      - ENABLE_TRACING=true
+      - LANGFUSE_PUBLIC_KEY=${LANGFUSE_PUBLIC_KEY:-pk-lf-mock-key}
+      - LANGFUSE_SECRET_KEY=${LANGFUSE_SECRET_KEY:-sk-lf-mock-key}
+      - LANGFUSE_HOST=${LANGFUSE_HOST:-https://cloud.langfuse.com}
+    depends_on:
+      vector-db:
+        condition: service_healthy
+      llm-server:
+        condition: service_healthy
+    networks:
+      - docker-network
+
+  llm-server:
+    image: ollama/ollama:latest
+    container_name: llm-server
+    ports:
+      - "11434:11434"
+    environment:
+      OLLAMA_HOST: 0.0.0.0:11434
+    volumes:
+      - ollama-models:/root/.ollama
+      - ../llm-server:/models:ro
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    networks:
+      - docker-network
+
+networks:
+  docker-network:
+    driver: bridge
+
+volumes:
+  ollama-models:
