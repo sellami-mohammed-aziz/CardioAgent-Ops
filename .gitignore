@@ -45,6 +45,7 @@ audio-engine/app/*.pkl
 # Local model files
 llm-server/*.gguf
 llm-server/*.bin
+.cache/huggingface/
 
 # Logs and local runtime output
 *.log

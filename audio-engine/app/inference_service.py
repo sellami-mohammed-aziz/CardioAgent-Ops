@@ -2,7 +2,6 @@
 
 import argparse
 import json
-import sys
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -14,12 +13,11 @@ import torch
 import torch.nn.functional as F
 import xgboost as xgb
 
-try:
-    from . import segmentation
-    from .train_dl_images import ResNet18Img
-except ImportError:
-    import segmentation  # type: ignore
-    from train_dl_images import ResNet18Img  # type: ignore
+from . import segmentation
+from .audio_contract import AudioEngineResult
+from .resnet_model import ResNet18Img
+
+DEFAULT_BUNDLE_DIR = Path(__file__).resolve().parents[1] / "final_bundle"
 
 
 OPERATING_POINTS = {
@@ -38,7 +36,7 @@ REQUIRED_FILES = (
 )
 
 
-def _load_bundle(bundle_dir: str) -> tuple[Path, dict[str, Any], dict[str, np.ndarray]]:
+def _load_bundle(bundle_dir: str | Path) -> tuple[Path, dict[str, Any], dict[str, np.ndarray]]:
     root = Path(bundle_dir)
     if not root.is_dir():
         raise FileNotFoundError(f"Bundle introuvable : {root}")
@@ -118,6 +116,45 @@ def _operating_threshold(meta: dict[str, Any], operating_point: str) -> float:
     raise ValueError(f"Point de fonctionnement absent du bundle : {wanted}")
 
 
+def _contract_result(
+    *,
+    label: int,
+    ensemble_score: float,
+    threshold: float,
+    operating_point: str,
+    fallback_used: bool,
+    n_cycles: int,
+    member_scores: dict[str, float],
+    member_percentiles: dict[str, float],
+    mfcc26_fallback_score: float,
+) -> dict[str, Any]:
+    result = AudioEngineResult.model_validate(
+        {
+            "schema_version": "1.0.0",
+            "label": label,
+            "predicted_class": "abnormal" if label == 1 else "normal",
+            "score": {
+                "value": ensemble_score,
+                "kind": (
+                    "mfcc26_reference_percentile"
+                    if fallback_used
+                    else "mean_member_reference_percentiles"
+                ),
+                "threshold": threshold,
+                "operating_point": operating_point,
+                "threshold_basis": "observed_current_behavior_not_clinically_calibrated",
+            },
+            "fallback_used": fallback_used,
+            "n_cycles": n_cycles,
+            "member_scores": member_scores,
+            "member_percentiles": member_percentiles,
+            "mfcc26_fallback_score": mfcc26_fallback_score,
+            "extensions": {},
+        }
+    )
+    return result.model_dump(mode="json")
+
+
 def _load_audio(audio_path: str) -> np.ndarray:
     try:
         audio = segmentation.load(audio_path)
@@ -133,7 +170,9 @@ def _load_audio(audio_path: str) -> np.ndarray:
 
 
 def predict_recording(
-    audio_path: str, bundle_dir: str = "final_bundle", operating_point: str = "youden"
+    audio_path: str,
+    bundle_dir: str | Path = DEFAULT_BUNDLE_DIR,
+    operating_point: str = "youden",
 ) -> dict[str, Any]:
     """Predict the class of one PCG recording with the final trained bundle."""
     root, meta, reference = _load_bundle(bundle_dir)
@@ -161,18 +200,17 @@ def predict_recording(
     if not cycles:
         threshold = _operating_threshold(meta, operating_point)
         score = _percentile(reference["mfcc26_fallback"], mfcc_score)
-        return {
-            "audio_path": audio_path,
-            "label": int(score >= threshold),
-            "ensemble_score": score,
-            "threshold": threshold,
-            "operating_point": operating_point,
-            "fallback_used": True,
-            "n_cycles": 0,
-            "member_scores": {},
-            "member_percentiles": {},
-            "mfcc26_fallback_score": mfcc_score,
-        }
+        return _contract_result(
+            label=int(score >= threshold),
+            ensemble_score=score,
+            threshold=threshold,
+            operating_point=operating_point,
+            fallback_used=True,
+            n_cycles=0,
+            member_scores={},
+            member_percentiles={},
+            mfcc26_fallback_score=mfcc_score,
+        )
 
     columns = list(meta["cycle_feature_columns"])
     cycle_rows = result["feats"]
@@ -215,24 +253,23 @@ def predict_recording(
     }
     score = float(np.mean(list(member_percentiles.values())))
     threshold = _operating_threshold(meta, operating_point)
-    return {
-        "audio_path": audio_path,
-        "label": int(score >= threshold),
-        "ensemble_score": score,
-        "threshold": threshold,
-        "operating_point": operating_point,
-        "fallback_used": False,
-        "n_cycles": len(cycles),
-        "member_scores": member_scores,
-        "member_percentiles": member_percentiles,
-        "mfcc26_fallback_score": mfcc_score,
-    }
+    return _contract_result(
+        label=int(score >= threshold),
+        ensemble_score=score,
+        threshold=threshold,
+        operating_point=operating_point,
+        fallback_used=False,
+        n_cycles=len(cycles),
+        member_scores=member_scores,
+        member_percentiles=member_percentiles,
+        mfcc26_fallback_score=mfcc_score,
+    )
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Prédiction PCG avec le bundle final")
     parser.add_argument("--audio", required=True, help="Chemin du fichier audio")
-    parser.add_argument("--bundle-dir", default="final_bundle")
+    parser.add_argument("--bundle-dir", default=str(DEFAULT_BUNDLE_DIR))
     parser.add_argument("--operating-point", choices=list(OPERATING_POINTS), default="youden")
     parser.add_argument("--output-json", help="Fichier JSON de sortie")
     args = parser.parse_args()

@@ -103,7 +103,34 @@ optimiste.
 
 Les métriques sont dans les runs MLflow imbriqués, pas dans le run parent.
 
-## Docker : à venir
+## Contrat de réponse API
 
-La conteneurisation sera ajoutée ultérieurement. Aucun Dockerfile n'est créé
-par cette étape.
+`POST /predict` retourne un objet Pydantic strict en version `1.0.0`. Le
+résultat expose `label` (`0` ou `1`), `predicted_class` (`normal` ou
+`abnormal`) et `score` avec sa valeur, son type, le seuil, le point de
+fonctionnement et la base du seuil. `score.value` reste le score d'ensemble
+produit par le moteur; ce n'est pas une probabilité. Les types sont
+`mean_member_reference_percentiles` avec cycles et
+`mfcc26_reference_percentile` en repli.
+
+La réponse conserve `fallback_used`, `n_cycles`, les scores et percentiles des
+membres, ainsi que `mfcc26_fallback_score`. `signal_duration_seconds` reste
+nullable (la durée n'est pas renvoyée par le moteur) et `request_id` est
+nullable; la route principale crée un identifiant de requête. Le chemin
+temporaire du fichier audio n'est pas exposé. Les champs inconnus sont rejetés;
+les seuils représentent le comportement observé du moteur et ne sont pas une
+calibration clinique.
+
+## Docker
+
+Le service peut être construit indépendamment depuis la racine du dépôt :
+
+```powershell
+docker build -f audio-engine\dockerfile -t audio-engine:local audio-engine
+```
+
+Le Dockerfile copie les modules d'inférence de `app/` et le contenu du bundle
+de `final_bundle/`. Les composants de segmentation et ResNet utilisés à
+l'inférence sont partagés avec les scripts du pipeline. Les six fichiers du
+bundle doivent être présents dans `final_bundle/` avant le build; ces artefacts
+locaux sont ignorés par Git et ne sont donc pas inclus dans un clone neuf.

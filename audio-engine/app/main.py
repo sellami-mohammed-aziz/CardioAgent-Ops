@@ -2,7 +2,6 @@
 
 import logging
 import os
-import sys
 import tempfile
 import uuid
 from pathlib import Path
@@ -10,14 +9,13 @@ from typing import Any
 
 import httpx
 from fastapi import BackgroundTasks, FastAPI, File, HTTPException, UploadFile
+from pydantic import ValidationError
 
-# Le code historique d'inférence reste inchangé dans le dossier app/.
-sys.path.insert(0, str(Path(__file__).parent / "app"))
-from inference_service import predict_recording
+from .audio_contract import AudioEngineResult
+from .inference_service import DEFAULT_BUNDLE_DIR, predict_recording
 
 
 LOGGER = logging.getLogger(__name__)
-BUNDLE_DIR = "/app/final_bundle"
 RESULT_SERVICE_URL = os.getenv("RESULT_SERVICE_URL")
 
 app = FastAPI(title="PCG inference service")
@@ -37,15 +35,19 @@ async def _publish_result(result: dict[str, Any]) -> None:
             response = await client.post(RESULT_SERVICE_URL, json=result)
             response.raise_for_status()
     except (httpx.HTTPError, OSError) as exc:
-        LOGGER.warning("Publication du résultat impossible vers %s : %s", RESULT_SERVICE_URL, exc)
+        LOGGER.warning(
+            "Publication du résultat impossible vers %s : %s",
+            RESULT_SERVICE_URL,
+            exc,
+        )
 
 
-@app.post("/predict")
+@app.post("/predict", response_model=AudioEngineResult)
 async def predict(
     background_tasks: BackgroundTasks,
     audio: UploadFile = File(...),
     operating_point: str = "youden",
-) -> dict[str, Any]:
+) -> AudioEngineResult:
     filename = audio.filename or ""
     suffix = Path(filename).suffix or ".wav"
     temporary_path: str | None = None
@@ -57,11 +59,18 @@ async def predict(
             temporary.write(data)
             temporary_path = temporary.name
 
-        result = predict_recording(temporary_path, BUNDLE_DIR, operating_point)
-        # Identifiants de corrélation ajoutés à la réponse et au message sortant.
-        result["request_id"] = str(uuid.uuid4())
-        result["original_filename"] = filename
-        background_tasks.add_task(_publish_result, result)
+        try:
+            result = AudioEngineResult.model_validate(
+                predict_recording(temporary_path, DEFAULT_BUNDLE_DIR, operating_point)
+            ).model_copy(update={"request_id": str(uuid.uuid4())})
+        except ValidationError as exc:
+            LOGGER.exception("Audio Engine produced an invalid contract response")
+            raise HTTPException(
+                status_code=500,
+                detail="Réponse Audio Engine non conforme au contrat",
+            ) from exc
+        payload = result.model_dump(mode="json")
+        background_tasks.add_task(_publish_result, payload)
         return result
     except HTTPException:
         raise

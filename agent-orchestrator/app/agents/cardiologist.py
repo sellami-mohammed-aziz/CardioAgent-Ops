@@ -2,6 +2,8 @@ import logging
 from app.graph.state import AgentState
 from app.clients.llm_client import LLMClient
 from app.clients.vector_db_client import VectorDBClient
+from app.config import settings
+from app.rag.relevance import evaluate_relevance
 from app.schemas.models import CardiologistOutput
 from app.tracing import tracer
 
@@ -23,16 +25,67 @@ class CardiologistAgent:
 
         with tracer.span(name="CardiologistAgent.run", trace=trace, input_data={"search_query": analyst_out.rag_search_query if analyst_out else question}):
             search_query = analyst_out.rag_search_query if analyst_out else question
+            state["rag_abstained"] = False
             documents = await self.vector_db.search(query=search_query, top_k=3)
-            state["retrieved_documents"] = documents
+            decision = evaluate_relevance(
+                documents,
+                settings.rag_min_relevance_score,
+            )
+            state["rag_decision"] = decision
+            accepted_documents = decision["accepted_documents"]
+            state["retrieved_documents"] = accepted_documents
+
+            if decision["status"] != "available":
+                logger.warning(
+                    "RAG abstention: status=%s reason=%s retrieved=%s accepted=%s",
+                    decision["status"],
+                    decision["reason"],
+                    decision["retrieved_count"],
+                    decision["accepted_count"],
+                )
+                state["rag_abstained"] = True
+                state["approved"] = False
+                state["audit_output"] = None
+                state["audit_feedback"] = None
+                if decision["status"] == "no_documents":
+                    abstention_summary = (
+                        "Analyse non réalisée : aucune référence documentaire n'a été "
+                        "retrouvée."
+                    )
+                elif decision["reason"] == "relevance_threshold_not_configured":
+                    abstention_summary = (
+                        "Analyse non réalisée : des documents ont été récupérés, mais "
+                        "aucun seuil de pertinence calibré n'est configuré; ils ne "
+                        "peuvent pas être considérés comme suffisamment pertinents."
+                    )
+                else:
+                    abstention_summary = (
+                        "Analyse non réalisée : aucun document récupéré n'a satisfait "
+                        "le critère de pertinence configuré."
+                    )
+                state["cardiologist_output"] = CardiologistOutput(
+                    auscultation_summary=(
+                        f"{abstention_summary} Aucun constat clinique, diagnostic ou "
+                        "recommandation n'est formulé."
+                    ),
+                    esc_guideline_references=[],
+                    differential_diagnosis=[],
+                    confidence_score=None,
+                    recommended_next_steps=[],
+                    abstained=True,
+                )
+                return state
 
             docs_context = "\n\n".join(
                 f"--- Document [{doc.get('id', 'ESC')}] ({doc.get('source', 'ESC Guidelines')}) ---\n{doc.get('content', '')}"
-                for doc in documents
+                for doc in accepted_documents
             )
 
             audio_summary = (
-                f"Classification Audio : {audio_ctx.predicted_class} (Modèle: {audio_ctx.best_model}, Probabilités: {audio_ctx.probabilities})"
+                f"Classification Audio : {audio_ctx.predicted_class} "
+                f"(label={audio_ctx.label}, score non probabiliste={audio_ctx.score.value}, "
+                f"type={audio_ctx.score.kind}, seuil={audio_ctx.score.threshold}, "
+                f"point={audio_ctx.score.operating_point}, fallback={audio_ctx.fallback_used})"
                 if audio_ctx else "Aucune donnée audio directe fournie."
             )
 
@@ -65,6 +118,11 @@ Consignes impératives :
 Génère une réponse structurée au format CardiologistOutput.
 """
             cardiologist_out: CardiologistOutput = await self.llm.generate_structured(prompt, CardiologistOutput)
+            if cardiologist_out.confidence_score is None:
+                raise ValueError(
+                    "Cardiologist response must include confidence when references are available"
+                )
+            cardiologist_out.abstained = False
             state["cardiologist_output"] = cardiologist_out
 
         return state

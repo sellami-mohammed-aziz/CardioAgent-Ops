@@ -26,131 +26,26 @@ Tout le dataset :
 import argparse
 import os
 from pathlib import Path
+import sys
 
-import librosa
 import matplotlib
 import mlflow
 import numpy as np
 import pandas as pd
-from scipy.interpolate import interp1d
-from scipy.signal import butter, correlate, find_peaks, sosfiltfilt
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 
-SR = 2000
-D = 10                 # décimation de l'enveloppe : 2000 Hz -> 200 Hz
-ESR = SR // D
-MIN_CYCLE_S, MAX_CYCLE_S = 0.4, 1.6   # ~ 37 à 150 battements par minute
-IMG_F, IMG_T = 64, 64   # image de cycle : 64 fréquences (0-500 Hz) x 64 pas de temps (cycle normalisé)
-BANDS = [(25, 100), (100, 200), (200, 400)]   # bandes de fréquence (Hz) du profil temporel
-N_BINS = 6                                     # tranches de temps par cycle
-
-
-def load(path):
-    y, sr0 = librosa.load(path, sr=None)
-    if sr0 != SR:
-        y = librosa.resample(y, orig_sr=sr0, target_sr=SR)
-    return y
-
-
-def bandpass(y, lo=25, hi=400, order=4):
-    sos = butter(order, [lo, hi], btype="band", fs=SR, output="sos")
-    return sosfiltfilt(sos, y)
-
-
-def shannon_envelope(y, win_s=0.02):
-    x = y / (np.max(np.abs(y)) + 1e-9)
-    e = -(x ** 2) * np.log(x ** 2 + 1e-12)
-    w = max(1, int(win_s * SR))
-    e = np.convolve(e, np.ones(w) / w, mode="same")
-    e = (e - e.mean()) / (e.std() + 1e-9)
-    n = len(e) // D * D
-    return e[:n].reshape(-1, D).mean(axis=1)          # enveloppe à 200 Hz
-
-
-def heart_period(env, lo_s=MIN_CYCLE_S, hi_s=MAX_CYCLE_S):
-    e = env - env.mean()
-    ac = correlate(e, e, mode="full", method="fft")[len(e) - 1:]
-    ac = ac / (ac[0] + 1e-9)
-    lo, hi = int(lo_s * ESR), int(hi_s * ESR)
-    if hi >= len(ac):
-        return None, 0.0
-    lag = lo + int(np.argmax(ac[lo:hi]))
-    return lag / ESR, float(ac[lag])
-
-
-def build_cycles(peaks, T):
-    cycles = []
-    for p0, p1 in zip(peaks[:-1], peaks[1:]):
-        dur = (p1 - p0) / ESR
-        if 0.7 * T <= dur <= 1.3 * T and MIN_CYCLE_S <= dur <= MAX_CYCLE_S:
-            cycles.append((int(p0), int(p1)))
-    return cycles
-
-
-def cycle_features(y, env, sub_peaks, c, bands):
-    p0, p1 = c
-    seg = y[p0 * D: p1 * D]
-    mfcc = librosa.feature.mfcc(y=seg, sr=SR, n_mfcc=13, n_fft=256, hop_length=128, n_mels=40)
-    e = env[p0:p1]
-    f = {"duration_s": (p1 - p0) / ESR,
-         "dom_amp": float(env[p0]),
-         "n_subpeaks": int(np.sum((sub_peaks > p0) & (sub_peaks < p1))),
-         "env_mean": float(e.mean()),
-         "env_std": float(e.std())}
-    for k in range(13):
-        f[f"mfcc_mean_{k}"] = float(mfcc[k].mean())
-        f[f"mfcc_std_{k}"] = float(mfcc[k].std())
-    # Profil temps x fréquence du cycle : énergie de chaque tranche / énergie moyenne du cycle
-    # (rapport => indépendant du niveau d'enregistrement). Capte la position du souffle dans le cycle.
-    seg_b = [b[p0 * D: p1 * D] for b in bands]
-    tot = [float(np.mean(s ** 2)) + 1e-12 for s in seg_b]
-    for bi, s in enumerate(seg_b):
-        edges = np.linspace(0, len(s), N_BINS + 1).astype(int)
-        for t in range(N_BINS):
-            f[f"band{bi}_t{t}"] = float(np.mean(s[edges[t]:edges[t + 1]] ** 2) / tot[bi])
-    for bi in range(len(bands)):
-        f[f"band{bi}_share"] = tot[bi] / sum(tot)
-    return f
-
-
-def cycle_image(y, c):
-    """Cycle -> image 64x64 (uint8) : spectrogramme 0-500 Hz, en dB relatifs au max DU CYCLE
-    (indépendant du niveau d'enregistrement), largeur normalisée : tous les cycles ont la même
-    forme, le début de l'image = le pic dominant, la fin = le pic suivant."""
-    p0, p1 = c
-    seg = y[p0 * D: p1 * D]
-    S = np.abs(librosa.stft(seg, n_fft=256, hop_length=16)) ** 2
-    S = S[:IMG_F]                                           # bins 0 .. ~492 Hz
-    db = librosa.power_to_db(S, ref=np.max, top_db=60.0)    # plage de 60 dB sous le max du cycle
-    img = np.clip((db + 60.0) / 60.0, 0.0, 1.0)
-    x_old = np.linspace(0.0, 1.0, img.shape[1])
-    img = interp1d(x_old, img, axis=1)(np.linspace(0.0, 1.0, IMG_T))
-    return (np.clip(img, 0.0, 1.0) * 255).round().astype(np.uint8)
-
-
-def process_file(row, a):
-    y = load(row.path)
-    if len(y) < 2 * SR:
-        return None
-    y = y / (np.max(np.abs(y)) + 1e-9)
-    env = shannon_envelope(bandpass(y))
-    T, conf = heart_period(env)
-    res = {"y": y, "env": env, "T": T, "conf": conf, "dom": np.array([], dtype=int),
-           "sub": np.array([], dtype=int), "cycles": [], "feats": []}
-    if T is None or conf < a.min_periodicity:
-        res["status"] = "weak_periodicity"
-        return res
-    res["dom"], _ = find_peaks(env, distance=max(1, int(0.7 * T * ESR)), prominence=a.prominence)
-    res["sub"], _ = find_peaks(env, distance=max(1, int(0.08 * ESR)), prominence=0.5)
-    res["cycles"] = build_cycles(res["dom"], T)
-    bands = [bandpass(y, lo, hi) for lo, hi in BANDS]
-    res["feats"] = [cycle_features(y, env, res["sub"], c, bands) for c in res["cycles"]]
-    if a.save_images:
-        res["imgs"] = [cycle_image(y, c) for c in res["cycles"]]
-    res["status"] = "ok" if res["cycles"] else "no_cycle"
-    return res
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from app.segmentation import (  # noqa: E402
+    ESR,
+    IMG_F,
+    IMG_T,
+    MAX_CYCLE_S,
+    MIN_CYCLE_S,
+    SR,
+    process_file,
+)
 
 
 def plot_example(res, title):

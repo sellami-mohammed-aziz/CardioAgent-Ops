@@ -24,14 +24,11 @@ def test_user_request_invalid_length():
         UserRequest(question="a")
 
 
-def test_audio_feature_context_defaults():
-    ctx = AudioFeatureContext(
-        predicted_class="Murmur",
-        probabilities={"Normal": 0.1, "Murmur": 0.9}
-    )
-    assert ctx.predicted_class == "Murmur"
-    assert ctx.probabilities["Murmur"] == 0.9
-    assert ctx.best_model == "ResNet18"
+def test_audio_feature_context_uses_audio_engine_contract(audio_engine_result):
+    ctx = AudioFeatureContext.model_validate(audio_engine_result)
+    assert ctx.predicted_class == "abnormal"
+    assert ctx.label == 1
+    assert ctx.score.kind == "mean_member_reference_percentiles"
 
 
 def test_cardiologist_output_validation():

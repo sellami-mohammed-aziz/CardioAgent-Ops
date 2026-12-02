@@ -1,170 +1,304 @@
+import hashlib
 import json
 import logging
-import os
 import uuid
-import numpy as np
-from typing import List, Dict, Any, Optional
+from typing import Any, Dict, List, Optional, Sequence
 
 from app.config import settings
 from app.embeddings import EmbeddingEngine
+from qdrant_client import QdrantClient
+from qdrant_client.http import models as qmodels
 
 logger = logging.getLogger("vector-db.vector_store")
-
-try:
-    from qdrant_client import QdrantClient
-    from qdrant_client.http import models as qmodels
-    HAS_QDRANT = True
-except ImportError:
-    HAS_QDRANT = False
-    logger.warning("qdrant-client not found in local environment. Running in lightweight Qdrant-Memory emulation mode.")
+EMBEDDING_FINGERPRINT_FIELD = "_cardioagent_embedding_fingerprint"
+DOCUMENT_FINGERPRINT_FIELD = "_cardioagent_document_fingerprint"
 
 
 class VectorStoreManager:
-    def __init__(self):
-        self.embedding_engine = EmbeddingEngine()
+    def __init__(
+        self,
+        client: Optional[QdrantClient] = None,
+        embedding_engine: Optional[EmbeddingEngine] = None,
+    ):
+        self.embedding_engine = (
+            embedding_engine if embedding_engine is not None else EmbeddingEngine()
+        )
         self.collection_name = settings.collection_name
-        self.points_db: List[Dict[str, Any]] = []  # Fallback memory store if qdrant-client not installed
-        
-        if HAS_QDRANT:
-            self.client = self._init_qdrant_client()
-            self._init_collection()
-        else:
-            self.client = None
+        self.client = client if client is not None else self._init_qdrant_client()
 
-        self._seed_default_dataset()
+    def _init_qdrant_client(self) -> QdrantClient:
+        logger.info(
+            "Configuring Qdrant client for %s:%s",
+            settings.qdrant_host,
+            settings.qdrant_port,
+        )
+        return QdrantClient(
+            host=settings.qdrant_host,
+            port=settings.qdrant_port,
+            api_key=settings.qdrant_api_key or None,
+        )
 
-    def _init_qdrant_client(self) -> Any:
-        if settings.qdrant_in_memory:
-            logger.info("Initializing Qdrant client in memory...")
-            return QdrantClient(":memory:")
-        else:
-            logger.info(f"Connecting to Qdrant server at {settings.qdrant_host}:{settings.qdrant_port}...")
-            return QdrantClient(host=settings.qdrant_host, port=settings.qdrant_port)
+    def check_connection(self) -> None:
+        self.client.get_collections()
 
-    def _init_collection(self):
-        if not HAS_QDRANT:
-            return
-        try:
-            collections = [c.name for c in self.client.get_collections().collections]
-            if self.collection_name not in collections:
-                logger.info(f"Creating Qdrant collection '{self.collection_name}' with COSINE distance...")
-                self.client.create_collection(
-                    collection_name=self.collection_name,
-                    vectors_config=qmodels.VectorParams(
-                        size=self.embedding_engine.dimension,
-                        distance=qmodels.Distance.COSINE
-                    )
-                )
-                logger.info("Collection created successfully.")
-            else:
-                logger.info(f"Collection '{self.collection_name}' already exists.")
-        except Exception as e:
-            logger.error(f"Error initializing Qdrant collection: {e}")
-            raise
+    def ensure_collection(self) -> None:
+        collection_names = {
+            collection.name
+            for collection in self.client.get_collections().collections
+        }
+        if self.collection_name not in collection_names:
+            self.client.create_collection(
+                collection_name=self.collection_name,
+                vectors_config=qmodels.VectorParams(
+                    size=settings.vector_dimension,
+                    distance=qmodels.Distance.COSINE,
+                ),
+            )
+            logger.info("Created Qdrant collection '%s'", self.collection_name)
 
-    def _seed_default_dataset(self):
-        try:
-            count = self.get_vector_count()
-            if count == 0 and os.path.exists(settings.data_path):
-                logger.info(f"Seeding default ESC guidelines dataset from {settings.data_path}...")
-                with open(settings.data_path, "r", encoding="utf-8") as f:
-                    documents = json.load(f)
-                self.add_documents(documents)
-                logger.info(f"Successfully seeded {len(documents)} ESC clinical guidelines into Qdrant store.")
-        except Exception as e:
-            logger.warning(f"Failed to seed default ESC dataset: {e}")
+        collection = self.client.get_collection(self.collection_name)
+        vectors = collection.config.params.vectors
+        if not isinstance(vectors, qmodels.VectorParams):
+            raise ValueError(
+                f"Qdrant collection '{self.collection_name}' must use unnamed vectors"
+            )
+        if vectors.size != settings.vector_dimension:
+            raise ValueError(
+                f"Qdrant collection '{self.collection_name}' has dimension "
+                f"{vectors.size}; expected {settings.vector_dimension}"
+            )
+        if vectors.distance != qmodels.Distance.COSINE:
+            raise ValueError(
+                f"Qdrant collection '{self.collection_name}' uses distance "
+                f"{vectors.distance}; expected COSINE"
+            )
 
-    def add_documents(self, documents: List[Dict[str, Any]]) -> int:
-        points = []
+    @staticmethod
+    def prepare_text(document: Dict[str, Any]) -> str:
+        title = document.get("title", "")
+        content = document.get("content", "")
+        keywords = document.get("keywords") or []
+        if not isinstance(title, str) or not isinstance(content, str):
+            raise ValueError("Document title and content must be strings")
+        if not isinstance(keywords, list) or not all(
+            isinstance(keyword, str) for keyword in keywords
+        ):
+            raise ValueError("Document keywords must be a list of strings")
+        return f"{title} {content} {' '.join(keywords)}".strip()
+
+    def _embedding_fingerprint(self, prepared_text: str) -> str:
+        model_identity = (
+            f"{self.embedding_engine.model_name}\0"
+            f"{self.embedding_engine.model_revision}\0"
+            f"{settings.vector_dimension}\0"
+        )
+        return hashlib.sha256(
+            f"{model_identity}{prepared_text}".encode("utf-8")
+        ).hexdigest()
+
+    @staticmethod
+    def _document_fingerprint(payload: Dict[str, Any]) -> str:
+        canonical_payload = json.dumps(
+            payload,
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+        return hashlib.sha256(canonical_payload.encode("utf-8")).hexdigest()
+
+    @staticmethod
+    def point_id_for_document(document_id: str) -> str:
+        return str(uuid.uuid5(uuid.NAMESPACE_DNS, document_id))
+
+    def index_documents(self, documents: Sequence[Dict[str, Any]]) -> Dict[str, int]:
+        if not documents:
+            raise ValueError("No documents were provided for indexing")
+
+        prepared_documents = []
+        seen_ids = set()
         for doc in documents:
-            doc_id = doc.get("id", str(uuid.uuid4()))
-            text_to_embed = f"{doc.get('title', '')} {doc.get('content', '')} {' '.join(doc.get('keywords', []))}"
-            vector = self.embedding_engine.embed_text(text_to_embed)
-            
-            payload = {
-                "id": doc_id,
+            if not isinstance(doc, dict):
+                raise ValueError("Each document must be a JSON object")
+            document_id = doc.get("id")
+            if document_id is None:
+                document_id = str(uuid.uuid4())
+            if not isinstance(document_id, str) or not document_id.strip():
+                raise ValueError("Each document must have a non-empty string id")
+            if document_id in seen_ids:
+                raise ValueError(f"Duplicate document id '{document_id}'")
+            seen_ids.add(document_id)
+
+            prepared_text = self.prepare_text(doc)
+            point_payload = {
+                "id": document_id,
                 "title": doc.get("title", ""),
                 "content": doc.get("content", ""),
-                "source": doc.get("source", "Société Européenne de Cardiologie (ESC)"),
+                "source": doc.get(
+                    "source",
+                    "Société Européenne de Cardiologie (ESC)",
+                ),
                 "category": doc.get("category", "Général"),
-                "keywords": doc.get("keywords", [])
+                "keywords": doc.get("keywords") or [],
             }
+            prepared_documents.append(
+                {
+                    "document_id": document_id,
+                    "point_id": self.point_id_for_document(document_id),
+                    "prepared_text": prepared_text,
+                    "embedding_fingerprint": self._embedding_fingerprint(
+                        prepared_text
+                    ),
+                    "document_fingerprint": self._document_fingerprint(
+                        point_payload
+                    ),
+                    "payload": point_payload,
+                }
+            )
 
-            if HAS_QDRANT:
-                point_id = str(uuid.uuid5(uuid.NAMESPACE_DNS, doc_id))
-                points.append(
-                    qmodels.PointStruct(
-                        id=point_id,
-                        vector=vector,
-                        payload=payload
+        self.check_connection()
+        self.embedding_engine.ensure_model()
+        self.ensure_collection()
+
+        point_ids = [document["point_id"] for document in prepared_documents]
+        existing_points = self.client.retrieve(
+            collection_name=self.collection_name,
+            ids=point_ids,
+            with_payload=True,
+            with_vectors=False,
+        )
+        existing_by_id = {str(point.id): point for point in existing_points}
+        points_to_upsert = []
+        updated_count = 0
+
+        for document in prepared_documents:
+            document_id = document["document_id"]
+            point_id = document["point_id"]
+            embedding_fingerprint = document["embedding_fingerprint"]
+            document_fingerprint = document["document_fingerprint"]
+            existing = existing_by_id.get(point_id)
+            existing_payload = existing.payload if existing is not None else None
+            if (
+                existing_payload
+                and existing_payload.get(EMBEDDING_FINGERPRINT_FIELD)
+                == embedding_fingerprint
+            ):
+                if (
+                    existing_payload.get(DOCUMENT_FINGERPRINT_FIELD)
+                    != document_fingerprint
+                ):
+                    payload = {
+                        **document["payload"],
+                        EMBEDDING_FINGERPRINT_FIELD: embedding_fingerprint,
+                        DOCUMENT_FINGERPRINT_FIELD: document_fingerprint,
+                    }
+                    self.client.set_payload(
+                        collection_name=self.collection_name,
+                        points=[point_id],
+                        payload=payload,
+                        wait=True,
                     )
-                )
-            
-            # Store in internal list for fallback memory search
-            self.points_db.append({"id": doc_id, "vector": vector, "payload": payload})
+                    updated_count += 1
+                continue
 
-        if HAS_QDRANT and points:
+            vector = self.embedding_engine.embed_text(document["prepared_text"])
+            if len(vector) != settings.vector_dimension:
+                raise ValueError(
+                    f"Embedding for document '{document_id}' has dimension "
+                    f"{len(vector)}; expected {settings.vector_dimension}"
+                )
+            payload = {
+                **document["payload"],
+                EMBEDDING_FINGERPRINT_FIELD: embedding_fingerprint,
+                DOCUMENT_FINGERPRINT_FIELD: document_fingerprint,
+            }
+            points_to_upsert.append(
+                qmodels.PointStruct(
+                    id=point_id,
+                    vector=vector,
+                    payload=payload,
+                )
+            )
+
+        if points_to_upsert:
             self.client.upsert(
                 collection_name=self.collection_name,
-                points=points
+                points=points_to_upsert,
+                wait=True,
             )
-        return len(documents)
+        self._verify_indexed_documents(prepared_documents)
+
+        indexed_count = len(points_to_upsert)
+        return {
+            "indexed": indexed_count,
+            "updated": updated_count,
+            "skipped": len(documents) - indexed_count - updated_count,
+            "total": len(documents),
+        }
+
+    def _verify_indexed_documents(
+        self,
+        documents: Sequence[Dict[str, Any]],
+    ) -> None:
+        point_ids = [document["point_id"] for document in documents]
+        indexed_points = self.client.retrieve(
+            collection_name=self.collection_name,
+            ids=point_ids,
+            with_payload=True,
+            with_vectors=False,
+        )
+        indexed_by_id = {str(point.id): point for point in indexed_points}
+        for document in documents:
+            document_id = document["document_id"]
+            point_id = document["point_id"]
+            point = indexed_by_id.get(point_id)
+            if (
+                point is None
+                or not point.payload
+                or point.payload.get(EMBEDDING_FINGERPRINT_FIELD)
+                != document["embedding_fingerprint"]
+                or point.payload.get(DOCUMENT_FINGERPRINT_FIELD)
+                != document["document_fingerprint"]
+            ):
+                raise RuntimeError(
+                    f"Qdrant verification failed for document '{document_id}'"
+                )
+
+    def add_documents(self, documents: List[Dict[str, Any]]) -> int:
+        result = self.index_documents(documents)
+        return result["total"]
 
     def search_similarity(self, query: str, top_k: int = 5) -> List[Dict[str, Any]]:
         query_vector = self.embedding_engine.embed_text(query)
-        
-        if HAS_QDRANT:
-            search_results = self.client.search(
-                collection_name=self.collection_name,
-                query_vector=query_vector,
-                limit=top_k
-            )
-            results = []
-            for hit in search_results:
-                doc = dict(hit.payload)
-                doc["score"] = float(round(hit.score, 4))
-                results.append(doc)
-            return results
-
-        # Fallback Cosine Similarity calculation
-        q_vec = np.array(query_vector, dtype=np.float32)
-        q_norm = np.linalg.norm(q_vec)
-        
-        scored_docs = []
-        for point in self.points_db:
-            doc_vec = np.array(point["vector"], dtype=np.float32)
-            d_norm = np.linalg.norm(doc_vec)
-            if q_norm > 0 and d_norm > 0:
-                score = float(np.dot(q_vec, doc_vec) / (q_norm * d_norm))
-            else:
-                score = 0.0
-            
-            doc = dict(point["payload"])
-            doc["score"] = round(score, 4)
-            scored_docs.append(doc)
-
-        scored_docs.sort(key=lambda x: x["score"], reverse=True)
-        return scored_docs[:top_k]
+        search_results = self.client.search(
+            collection_name=self.collection_name,
+            query_vector=query_vector,
+            limit=top_k,
+        )
+        results = []
+        for hit in search_results:
+            doc = dict(hit.payload or {})
+            doc.pop(EMBEDDING_FINGERPRINT_FIELD, None)
+            doc.pop(DOCUMENT_FINGERPRINT_FIELD, None)
+            doc["score"] = float(round(hit.score, 4))
+            results.append(doc)
+        return results
 
     def get_vector_count(self) -> int:
-        if HAS_QDRANT:
-            try:
-                info = self.client.get_collection(collection_name=self.collection_name)
-                return info.points_count or 0
-            except Exception:
-                pass
-        return len(self.points_db)
+        info = self.client.get_collection(collection_name=self.collection_name)
+        return info.points_count or 0
 
     def get_all_documents(self) -> List[Dict[str, Any]]:
-        if HAS_QDRANT:
-            try:
-                records, _ = self.client.scroll(
-                    collection_name=self.collection_name,
-                    limit=100,
-                    with_payload=True,
-                    with_vectors=False
-                )
-                return [r.payload for r in records if r.payload]
-            except Exception as e:
-                logger.error(f"Error listing documents: {e}")
-        return [p["payload"] for p in self.points_db]
+        records, _ = self.client.scroll(
+            collection_name=self.collection_name,
+            limit=100,
+            with_payload=True,
+            with_vectors=False,
+        )
+        documents = []
+        for record in records:
+            if record.payload:
+                payload = dict(record.payload)
+                payload.pop(EMBEDDING_FINGERPRINT_FIELD, None)
+                payload.pop(DOCUMENT_FINGERPRINT_FIELD, None)
+                documents.append(payload)
+        return documents

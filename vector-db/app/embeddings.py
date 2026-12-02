@@ -1,60 +1,71 @@
 import logging
-import numpy as np
-from typing import List
+from typing import Any, List, Optional
+
 from app.config import settings
 
 logger = logging.getLogger("vector-db.embeddings")
 
-class EmbeddingEngine:
-    def __init__(self, model_name: str = settings.embedding_model_name):
-        self.model_name = model_name
-        self.model = None
-        self.dimension = settings.vector_dimension
-        self._init_model()
 
-    def _init_model(self):
+class EmbeddingEngine:
+    def __init__(
+        self,
+        model_name: str = settings.embedding_model_name,
+        model_revision: str = settings.embedding_model_revision,
+        dimension: int = settings.vector_dimension,
+    ):
+        self.model_name = model_name
+        self.model_revision = model_revision
+        self.dimension = dimension
+        self.model: Optional[Any] = None
+
+    def ensure_model(self) -> Any:
+        if self.model is not None:
+            return self.model
+
         try:
             from sentence_transformers import SentenceTransformer
-            logger.info(f"Loading SentenceTransformer model '{self.model_name}'...")
-            self.model = SentenceTransformer(self.model_name)
-            self.dimension = self.model.get_sentence_embedding_dimension()
-            logger.info(f"SentenceTransformer loaded successfully. Embedding dimension: {self.dimension}")
-        except Exception as e:
-            logger.warning(f"Could not load SentenceTransformer ({e}). Using normalized TF-IDF/Hash embedding engine.")
-            self.model = None
+
+            model = SentenceTransformer(
+                self.model_name,
+                revision=self.model_revision,
+                local_files_only=True,
+            )
+        except Exception as exc:
+            logger.exception("Could not load the configured local embedding model")
+            raise RuntimeError(
+                f"Embedding model '{self.model_name}' revision "
+                f"'{self.model_revision}' is unavailable locally"
+            ) from exc
+
+        model_dimension = model.get_sentence_embedding_dimension()
+        if model_dimension != self.dimension:
+            raise ValueError(
+                f"Embedding model '{self.model_name}' has dimension "
+                f"{model_dimension}; expected {self.dimension}"
+            )
+
+        self.model = model
+        logger.info(
+            "Loaded local embedding model '%s' revision '%s' with dimension %s",
+            self.model_name,
+            self.model_revision,
+            self.dimension,
+        )
+        return model
 
     def embed_text(self, text: str) -> List[float]:
         """Generates a L2-normalized vector embedding for cosine similarity."""
-        if self.model is not None:
-            vector = self.model.encode(text, convert_to_numpy=True)
-            # L2 normalize for exact cosine similarity
-            norm = np.linalg.norm(vector)
-            if norm > 0:
-                vector = vector / norm
-            return vector.tolist()
-        
-        # Fallback hash-based TF-IDF vectorizer (deterministic & 384-dimensional)
-        return self._fallback_embed(text)
+        vector = self.ensure_model().encode(
+            text,
+            convert_to_numpy=True,
+            normalize_embeddings=True,
+        )
+        return vector.tolist()
 
     def embed_batch(self, texts: List[str]) -> List[List[float]]:
-        if self.model is not None:
-            vectors = self.model.encode(texts, convert_to_numpy=True)
-            normalized = []
-            for vec in vectors:
-                norm = np.linalg.norm(vec)
-                if norm > 0:
-                    vec = vec / norm
-                normalized.append(vec.tolist())
-            return normalized
-        return [self._fallback_embed(t) for t in texts]
-
-    def _fallback_embed(self, text: str) -> List[float]:
-        vec = np.zeros(self.dimension, dtype=np.float32)
-        words = text.lower().split()
-        for word in words:
-            idx = abs(hash(word)) % self.dimension
-            vec[idx] += 1.0
-        norm = np.linalg.norm(vec)
-        if norm > 0:
-            vec = vec / norm
-        return vec.tolist()
+        vectors = self.ensure_model().encode(
+            texts,
+            convert_to_numpy=True,
+            normalize_embeddings=True,
+        )
+        return vectors.tolist()

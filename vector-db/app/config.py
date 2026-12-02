@@ -8,11 +8,12 @@ class Settings(BaseSettings):
     # Qdrant settings
     qdrant_host: str = "localhost"
     qdrant_port: int = 6333
-    qdrant_in_memory: bool = True  # Allows running standalone or inside container smoothly
+    qdrant_api_key: str = ""
     collection_name: str = "esc_guidelines"
     
     # Embedding settings
     embedding_model_name: str = "sentence-transformers/all-MiniLM-L6-v2"
+    embedding_model_revision: str = "main"
     vector_dimension: int = 384
     
     # Defaults

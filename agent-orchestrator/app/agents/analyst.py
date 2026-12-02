@@ -20,10 +20,13 @@ class AnalystAgent:
         audio_info_str = ""
         if audio_ctx:
             audio_info_str = (
-                f"\nDonnées Audio (Service 3) :"
-                f"\n- Classe prédite : {audio_ctx.predicted_class}"
-                f"\n- Probabilités : {audio_ctx.probabilities}"
-                f"\n- Modèle ONNX : {audio_ctx.best_model}"
+                "\nDonnées Audio (Audio Engine) :"
+                f"\n- Classe prédite : {audio_ctx.predicted_class} (label={audio_ctx.label})"
+                f"\n- Score non probabiliste : {audio_ctx.score.value}"
+                f"\n- Nature du score : {audio_ctx.score.kind}"
+                f"\n- Seuil / point de fonctionnement : "
+                f"{audio_ctx.score.threshold} / {audio_ctx.score.operating_point}"
+                f"\n- Fallback MFCC26 utilisé : {audio_ctx.fallback_used}"
             )
 
         prompt = f"""
@@ -36,7 +39,12 @@ Question / Demande :
 {question}
 {audio_info_str}
 
-Génère une réponse structurée au format AnalystOutput.
+Génère un unique objet JSON AnalystOutput avec les clés exactes :
+- problem_summary : résumé du problème principal ;
+- key_symptoms_and_features : liste des symptômes et caractéristiques ;
+- rag_search_query : requête de recherche documentaire ;
+- urgency_level : LOW, MEDIUM ou HIGH.
+Ne traduis pas les noms des clés et n'ajoute pas d'objet enveloppe.
 """
         with tracer.span(name="AnalystAgent.run", trace=trace, input_data={"question": question}):
             analyst_output: AnalystOutput = await self.llm.generate_structured(prompt, AnalystOutput)

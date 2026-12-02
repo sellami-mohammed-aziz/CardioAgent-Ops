@@ -1,46 +1,201 @@
-version: '3.8'
+name: cardioagent-ops
 
 services:
+  llm-server:
+    image: ollama/ollama:latest
+    environment:
+      OLLAMA_HOST: 0.0.0.0:11434
+    volumes:
+      - ollama_models:/root/.ollama
+    expose:
+      - "11434"
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 15s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+    restart: unless-stopped
+    networks:
+      - cardioagent
+
   vector-db:
+    image: qdrant/qdrant:latest
+    volumes:
+      - qdrant_storage:/qdrant/storage
+    expose:
+      - "6333"
+      - "6334"
+    healthcheck:
+      test:
+        - CMD
+        - bash
+        - -ec
+        - |
+          exec 3<>/dev/tcp/127.0.0.1/6333
+          printf 'GET /readyz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n' >&3
+          IFS= read -r status <&3
+          [[ "$$status" == *" 200 "* ]]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+    restart: unless-stopped
+    networks:
+      - cardioagent
+
+  vector-db-init:
+    profiles:
+      - init
     build:
       context: ./vector-db
       dockerfile: Dockerfile
-    container_name: vector-db
-    ports:
-      - "8002:8000"
+    command: ["python", "-m", "app.initialize_qdrant"]
     environment:
-      - QDRANT_IN_MEMORY=true
-      - COLLECTION_NAME=esc_guidelines
+      QDRANT_HOST: vector-db
+      QDRANT_PORT: "6333"
+      COLLECTION_NAME: ${COLLECTION_NAME:-esc_guidelines}
+      EMBEDDING_MODEL_NAME: ${EMBEDDING_MODEL_NAME:-sentence-transformers/all-MiniLM-L6-v2}
+      EMBEDDING_MODEL_REVISION: ${EMBEDDING_MODEL_REVISION:-main}
+      VECTOR_DIMENSION: ${VECTOR_DIMENSION:-384}
+      DATA_PATH: /app/data/esc_guidelines.json
+      HF_HOME: /root/.cache/huggingface
+    volumes:
+      - ${HF_CACHE_DIR:-./.cache/huggingface}:/root/.cache/huggingface:ro
+    depends_on:
+      vector-db:
+        condition: service_healthy
+    restart: "no"
     networks:
-      - docker-network
+      - cardioagent
+
+  audio-engine:
+    build:
+      context: ./audio-engine
+      dockerfile: dockerfile
+    environment:
+      MLFLOW_TRACKING_URI: http://mlflow-server:5000
+      PYTHONUNBUFFERED: "1"
+    expose:
+      - "8000"
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
-      interval: 10s
+      test: ["CMD", "curl", "-f", "http://127.0.0.1:8000/health"]
+      interval: 15s
       timeout: 5s
-      retries: 3
+      retries: 5
+      start_period: 60s
+    restart: unless-stopped
+    networks:
+      - cardioagent
+
+  mlflow-server:
+    image: ghcr.io/mlflow/mlflow:v3.18.0
+    entrypoint: ["mlflow"]
+    command:
+      - server
+      - --host
+      - 0.0.0.0
+      - --port
+      - "5000"
+      - --backend-store-uri
+      - sqlite:////mlflow/backend/mlflow.db
+      - --artifacts-destination
+      - /mlflow/artifacts
+    volumes:
+      - mlflow_backend:/mlflow/backend
+      - mlflow_artifacts:/mlflow/artifacts
+    expose:
+      - "5000"
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5000/health', timeout=3)"
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+    restart: unless-stopped
+    networks:
+      - cardioagent
 
   agent-orchestrator:
     build:
       context: ./agent-orchestrator
       dockerfile: Dockerfile
-    container_name: agent-orchestrator
-    ports:
-      - "8000:8000"
     environment:
-      - LLM_SERVER_URL=http://llm-server:8000
-      - VECTOR_DB_URL=http://vector-db:8000
-      - MOCK_MODE=false
-      - ENABLE_TRACING=true
-      - LANGFUSE_PUBLIC_KEY=${LANGFUSE_PUBLIC_KEY:-pk-lf-mock-key}
-      - LANGFUSE_SECRET_KEY=${LANGFUSE_SECRET_KEY:-sk-lf-mock-key}
-      - LANGFUSE_HOST=${LANGFUSE_HOST:-https://cloud.langfuse.com}
+      LLM_SERVER_URL: http://llm-server:11434
+      LLM_MODEL: ${LLM_MODEL:-llama3.2:3b}
+      VECTOR_DB_URL: http://vector-db:6333
+      COLLECTION_NAME: ${COLLECTION_NAME:-esc_guidelines}
+      EMBEDDING_MODEL_NAME: ${EMBEDDING_MODEL_NAME:-sentence-transformers/all-MiniLM-L6-v2}
+      EMBEDDING_MODEL_REVISION: ${EMBEDDING_MODEL_REVISION:-main}
+      VECTOR_DIMENSION: ${VECTOR_DIMENSION:-384}
+      HF_HOME: /root/.cache/huggingface
+      AUDIO_ENGINE_URL: http://audio-engine:8000/predict
+      MLFLOW_TRACKING_URI: http://mlflow-server:5000
+      MOCK_MODE: ${MOCK_MODE:-false}
+      MAX_RETRIES: ${MAX_RETRIES:-2}
+      TIMEOUT_SECONDS: ${TIMEOUT_SECONDS:-120}
+      ENABLE_TRACING: ${ENABLE_TRACING:-false}
+      LANGFUSE_PUBLIC_KEY: ${LANGFUSE_PUBLIC_KEY:-}
+      LANGFUSE_SECRET_KEY: ${LANGFUSE_SECRET_KEY:-}
+      LANGFUSE_HOST: ${LANGFUSE_HOST:-https://cloud.langfuse.com}
+    expose:
+      - "8000"
+    volumes:
+      - ${HF_CACHE_DIR:-./.cache/huggingface}:/root/.cache/huggingface:ro
     depends_on:
-      - vector-db
+      llm-server:
+        condition: service_healthy
+      vector-db:
+        condition: service_healthy
+      audio-engine:
+        condition: service_healthy
+      mlflow-server:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    restart: unless-stopped
     networks:
-      - docker-network
+      - cardioagent
 
-  
+  api-gateway:
+    build:
+      context: ./api-gateway
+      dockerfile: Dockerfile
+    environment:
+      AGENT_ORCHESTRATOR_URL: http://agent-orchestrator:8000
+    ports:
+      - "${GATEWAY_PORT:-8000}:8000"
+    depends_on:
+      agent-orchestrator:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://127.0.0.1:8000/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    restart: unless-stopped
+    networks:
+      - cardioagent
 
 networks:
-  docker-network:
+  cardioagent:
     driver: bridge
+
+volumes:
+  ollama_models:
+  qdrant_storage:
+  mlflow_backend:
+  mlflow_artifacts:

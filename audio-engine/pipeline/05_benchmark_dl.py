@@ -27,6 +27,7 @@ Benchmark complet :
 import argparse
 import copy
 import os
+import sys
 import time
 
 import matplotlib
@@ -38,6 +39,9 @@ import torch.nn as nn
 import torch.nn.functional as F
 from sklearn.metrics import precision_recall_fscore_support, roc_auc_score, roc_curve
 from sklearn.model_selection import GroupShuffleSplit
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from app.resnet_model import ResNet18Img  # noqa: E402
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
@@ -64,35 +68,6 @@ class CustomCNN(nn.Module):
 
     def forward(self, x):
         return self.head(self.features(x))
-
-
-class ResNet18Img(nn.Module):
-    """ResNet18 (poids ImageNet si disponibles) ; image 1 canal répétée sur 3 canaux, redimensionnée."""
-
-    def __init__(self, pretrained=True, size=112):
-        super().__init__()
-        from torchvision.models import resnet18
-        self.pretrained_loaded = False
-        net = None
-        if pretrained:
-            try:
-                from torchvision.models import ResNet18_Weights
-                net = resnet18(weights=ResNet18_Weights.IMAGENET1K_V1)
-                self.pretrained_loaded = True
-            except Exception as e:  # pas de réseau pour télécharger les poids
-                print("poids ImageNet indisponibles, entraînement depuis zéro :", repr(e)[:120])
-        if net is None:
-            net = resnet18(weights=None)
-        net.fc = nn.Linear(512, 2)
-        self.net = net
-        self.size = size
-        self.cam_layer = net.layer4[-1]
-
-    def forward(self, x):
-        x = x.repeat(1, 3, 1, 1)
-        if self.size != x.shape[-1]:
-            x = F.interpolate(x, size=(self.size, self.size), mode="bilinear", align_corners=False)
-        return self.net(x)
 
 
 class TransformerCNN(nn.Module):

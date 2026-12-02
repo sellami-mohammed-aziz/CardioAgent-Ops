@@ -2,3 +2,9 @@ __pycache__
 *.pyc
 .git
 venv
+mlruns
+mlartifacts
+pipeline
+legacy
+data
+mlflow.db

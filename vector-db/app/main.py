@@ -1,6 +1,7 @@
 import logging
-from typing import List, Optional, Dict, Any
-from fastapi import FastAPI, HTTPException, status
+from functools import lru_cache
+from typing import List, Optional
+from fastapi import Depends, FastAPI, HTTPException, status
 from pydantic import BaseModel, Field
 
 from app.config import settings
@@ -15,8 +16,9 @@ app = FastAPI(
     version="1.0.0"
 )
 
-# Singleton vector store manager instance
-vector_store = VectorStoreManager()
+@lru_cache
+def get_vector_store() -> VectorStoreManager:
+    return VectorStoreManager()
 
 
 class SearchQuery(BaseModel):
@@ -38,7 +40,7 @@ class IngestRequest(BaseModel):
 
 
 @app.get("/health", status_code=status.HTTP_200_OK)
-def health_check():
+def health_check(vector_store: VectorStoreManager = Depends(get_vector_store)):
     count = vector_store.get_vector_count()
     return {
         "status": "healthy",
@@ -50,7 +52,10 @@ def health_check():
 
 
 @app.post("/search")
-def search_documents(payload: SearchQuery):
+def search_documents(
+    payload: SearchQuery,
+    vector_store: VectorStoreManager = Depends(get_vector_store),
+):
     try:
         logger.info(f"Vector search request: '{payload.query}' (top_k={payload.top_k})")
         documents = vector_store.search_similarity(query=payload.query, top_k=payload.top_k)
@@ -60,7 +65,7 @@ def search_documents(payload: SearchQuery):
             "documents": documents
         }
     except Exception as e:
-        logger.error(f"Error executing vector search: {e}")
+        logger.exception("Error executing vector search")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Vector search failed: {str(e)}"
@@ -68,7 +73,10 @@ def search_documents(payload: SearchQuery):
 
 
 @app.post("/ingest", status_code=status.HTTP_201_CREATED)
-def ingest_documents(payload: IngestRequest):
+def ingest_documents(
+    payload: IngestRequest,
+    vector_store: VectorStoreManager = Depends(get_vector_store),
+):
     try:
         docs_dict = [doc.model_dump() for doc in payload.documents]
         added_count = vector_store.add_documents(docs_dict)
@@ -77,7 +85,7 @@ def ingest_documents(payload: IngestRequest):
             "total_vectors": vector_store.get_vector_count()
         }
     except Exception as e:
-        logger.error(f"Error ingesting documents: {e}")
+        logger.exception("Error ingesting documents")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Ingestion failed: {str(e)}"
@@ -85,7 +93,7 @@ def ingest_documents(payload: IngestRequest):
 
 
 @app.get("/documents")
-def list_documents():
+def list_documents(vector_store: VectorStoreManager = Depends(get_vector_store)):
     docs = vector_store.get_all_documents()
     return {
         "total": len(docs),

@@ -5,11 +5,10 @@ import tempfile
 from pathlib import Path
 
 from fastapi import FastAPI, File, HTTPException, UploadFile
+from pydantic import ValidationError
 
-try:
-    from .inference_service import predict_recording
-except ImportError:
-    from inference_service import predict_recording  # type: ignore
+from .audio_contract import AudioEngineResult
+from .inference_service import DEFAULT_BUNDLE_DIR, predict_recording
 
 
 app = FastAPI(title="PCG inference service")
@@ -20,12 +19,12 @@ def health() -> dict[str, str]:
     return {"status": "ok"}
 
 
-@app.post("/predict")
+@app.post("/predict", response_model=AudioEngineResult)
 async def predict(
     audio: UploadFile = File(...),
-    bundle_dir: str = "final_bundle",
+    bundle_dir: str = str(DEFAULT_BUNDLE_DIR),
     operating_point: str = "youden",
-) -> dict:
+) -> AudioEngineResult:
     suffix = Path(audio.filename or "").suffix or ".wav"
     temporary_path: str | None = None
     try:
@@ -35,9 +34,16 @@ async def predict(
         with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as temporary:
             temporary.write(data)
             temporary_path = temporary.name
-        return predict_recording(temporary_path, bundle_dir, operating_point)
+        return AudioEngineResult.model_validate(
+            predict_recording(temporary_path, bundle_dir, operating_point)
+        )
     except HTTPException:
         raise
+    except ValidationError as exc:
+        raise HTTPException(
+            status_code=500,
+            detail="Réponse Audio Engine non conforme au contrat",
+        ) from exc
     except (ValueError, FileNotFoundError, OSError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     finally:
