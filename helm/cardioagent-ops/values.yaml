@@ -1,0 +1,75 @@
+# Valeurs par defaut (generiques). Les specificites OKE sont dans values-oci.yaml.
+global:
+  registry: ghcr.io/CHANGE_ME/cardioagent-ops   # surcharge par la pipeline
+  tag: latest                                   # surcharge par la pipeline (SHA du commit)
+  imagePullPolicy: IfNotPresent
+  secretName: cardio-secrets                    # Secret K8s (cles Langfuse) cree par la pipeline depuis Vault
+  storageClass: ""                              # "" = classe par defaut du cluster
+
+llmServer:
+  image: llm-server
+  port: 11434
+  baseModel: "llama3.2:3b"       # modele de base tire par Ollama
+  modelName: "cardio-llm"        # nom du modele cree (= LLM_MODEL de l'orchestrateur)
+  keepAlive: "30m"
+  nodeSelector: {}
+  resources:
+    requests: { cpu: 250m, memory: 3Gi }
+    limits: { memory: 4Gi }
+  persistence:
+    enabled: true
+    size: 20Gi
+
+vectorDb:
+  image: vector-db
+  qdrantImage: qdrant/qdrant:latest
+  port: 6333
+  collection: esc_guidelines
+  nodeSelector: {}
+  resources:
+    requests: { cpu: 100m, memory: 256Mi }
+    limits: { memory: 1Gi }
+
+audioEngine:
+  image: audio-engine
+  port: 8000
+  nodeSelector: {}
+  resources:
+    requests: { cpu: 150m, memory: 1Gi }
+    limits: { memory: 2Gi }
+
+agentOrchestrator:
+  image: agent-orchestrator
+  port: 8000
+  mockMode: "false"
+  enableTracing: "true"
+  timeoutSeconds: "300"          # inference LLM sur CPU : le defaut du code (10 s) est beaucoup trop court
+  maxRetries: "2"
+  langfuseHost: "https://cloud.langfuse.com"
+  nodeSelector: {}
+  resources:
+    requests: { cpu: 100m, memory: 384Mi }
+    limits: { memory: 768Mi }
+
+apiGateway:
+  image: api-gateway
+  port: 8000
+  nodeSelector: {}
+  resources:
+    requests: { cpu: 50m, memory: 128Mi }
+    limits: { memory: 256Mi }
+  service:
+    type: ClusterIP
+    port: 80
+    annotations: {}
+
+mlflowServer:
+  image: mlflow-server
+  port: 5000
+  nodeSelector: {}
+  resources:
+    requests: { cpu: 75m, memory: 256Mi }
+    limits: { memory: 768Mi }
+  persistence:
+    enabled: false
+    size: 10Gi

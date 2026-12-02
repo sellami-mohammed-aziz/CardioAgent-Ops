@@ -1,0 +1,6 @@
+apiVersion: v2
+name: cardioagent-ops
+description: Plateforme CardioAgent-Ops - 6 micro-services (LLM, vector-db, audio, orchestrateur, gateway, MLflow)
+type: application
+version: 0.1.0
+appVersion: "1.0.0"

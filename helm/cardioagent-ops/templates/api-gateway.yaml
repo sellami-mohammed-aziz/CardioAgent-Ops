@@ -1,0 +1,73 @@
+{{- $c := dict "root" . "component" "api-gateway" -}}
+{{- $svc := include "cardio.svc" $c -}}
+{{- $v := .Values.apiGateway -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $svc }}
+  labels:
+    {{- include "cardio.labels" $c | nindent 4 }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "cardio.selectorLabels" $c | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "cardio.selectorLabels" $c | nindent 8 }}
+    spec:
+      {{- with $v.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: gateway
+          image: {{ include "cardio.image" (dict "root" . "image" $v.image) }}
+          imagePullPolicy: {{ .Values.global.imagePullPolicy }}
+          ports:
+            - name: http
+              containerPort: {{ $v.port }}
+          env:
+            # AGENT_ORCHESTRATOR_URL est lue par api-gateway/app/main.py
+            - name: AGENT_ORCHESTRATOR_URL
+              value: "http://{{ include "cardio.svc" (dict "root" . "component" "agent-orchestrator") }}:{{ .Values.agentOrchestrator.port }}"
+            - name: AUDIO_ENGINE_URL
+              value: "http://{{ include "cardio.svc" (dict "root" . "component" "audio-engine") }}:{{ .Values.audioEngine.port }}/predict"
+            - name: ORCHESTRATOR_URL
+              value: "http://{{ include "cardio.svc" (dict "root" . "component" "agent-orchestrator") }}:{{ .Values.agentOrchestrator.port }}"
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 20
+            periodSeconds: 30
+          resources:
+            {{- toYaml $v.resources | nindent 12 }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $svc }}
+  labels:
+    {{- include "cardio.labels" $c | nindent 4 }}
+  {{- with $v.service.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: {{ $v.service.type }}
+  selector:
+    {{- include "cardio.selectorLabels" $c | nindent 4 }}
+  ports:
+    - name: http
+      port: {{ $v.service.port }}
+      targetPort: http
+      {{- if and (eq $v.service.type "NodePort") $v.service.nodePort }}
+      nodePort: {{ $v.service.nodePort }}
+      {{- end }}

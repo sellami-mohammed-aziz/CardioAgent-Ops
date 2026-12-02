@@ -1,0 +1,30 @@
+# A lancer sur la VM Always Free (VM.Standard.E2.1.Micro) : docker compose up -d
+services:
+  vault:
+    image: hashicorp/vault:1.18          # mets la derniere version stable
+    container_name: vault
+    restart: unless-stopped
+    command: ["vault", "server", "-config=/vault/config/vault.hcl"]
+    cap_add: [IPC_LOCK]
+    volumes:
+      - ./config:/vault/config:ro
+      - ./data:/vault/file
+    expose:
+      - "8200"                           # non publie sur l'hote : seul Caddy y accede
+
+  caddy:
+    image: caddy:2
+    container_name: vault-caddy
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      - VAULT_DOMAIN=${VAULT_DOMAIN}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+    depends_on: [vault]
+
+volumes:
+  caddy_data:

@@ -1,0 +1,47 @@
+# Surcharges pour OKE Always Free : 2 noeuds A1 de 1 OCPU / 6 Go
+#   noeud A (label role=llm)  : llm-server
+#   noeud B (label role=apps) : tout le reste
+global:
+  storageClass: oci-bv           # Block Volume OKE (50 Go minimum par volume)
+
+llmServer:
+  baseModel: "llama3.2:1b"       # 3b = ~2 tokens/s sur 1 OCPU ARM (trop lent). Remets llama3.2:3b si tu acceptes d'attendre
+  nodeSelector: { role: llm }
+  resources:
+    requests: { cpu: 500m, memory: 2Gi }
+    limits: { memory: 4Gi }
+  persistence:
+    enabled: true
+    size: 50Gi
+
+vectorDb:
+  nodeSelector: { role: apps }
+
+audioEngine:
+  nodeSelector: { role: apps }
+
+agentOrchestrator:
+  nodeSelector: { role: apps }
+  timeoutSeconds: "300"
+  resources:
+    requests: { cpu: 75m, memory: 384Mi }
+    limits: { memory: 768Mi }
+
+apiGateway:
+  nodeSelector: { role: apps }
+  resources:
+    requests: { cpu: 25m, memory: 128Mi }
+    limits: { memory: 256Mi }
+  service:
+    type: LoadBalancer
+    port: 80
+    annotations:
+      oci.oraclecloud.com/load-balancer-type: "lb"
+      service.beta.kubernetes.io/oci-load-balancer-shape: "flexible"
+      service.beta.kubernetes.io/oci-load-balancer-shape-flex-min: "10"
+      service.beta.kubernetes.io/oci-load-balancer-shape-flex-max: "10"
+
+mlflowServer:
+  nodeSelector: { role: apps }
+  persistence:
+    enabled: false               # emptyDir : les runs sont perdus au redemarrage (OK pour la demo)

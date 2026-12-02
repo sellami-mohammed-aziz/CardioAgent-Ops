@@ -1,0 +1,71 @@
+# Valeurs specifiques pour le deploiement local sur Minikube
+global:
+  registry: cardioagent-local
+  tag: latest
+  imagePullPolicy: IfNotPresent
+  secretName: cardio-secrets
+  storageClass: ""
+
+llmServer:
+  enabled: false   # Desactive en local Minikube (trop lourd, mockMode sur agent-orchestrator)
+  image: llm-server
+  port: 11434
+  baseModel: "llama3.2:3b"
+  modelName: "cardio-llm"
+  keepAlive: "30m"
+  resources:
+    requests: { cpu: 100m, memory: 512Mi }
+    limits: { memory: 2Gi }
+  persistence:
+    enabled: false
+    size: 5Gi
+
+vectorDb:
+  image: vector-db
+  qdrantImage: qdrant/qdrant:latest
+  port: 6333
+  collection: esc_guidelines
+  resources:
+    requests: { cpu: 50m, memory: 256Mi }
+    limits: { memory: 1Gi }
+
+audioEngine:
+  image: audio-engine
+  port: 8000
+  resources:
+    requests: { cpu: 100m, memory: 256Mi }
+    limits: { memory: 1Gi }
+
+agentOrchestrator:
+  image: agent-orchestrator
+  port: 8000
+  mockMode: "true"
+  enableTracing: "false"
+  timeoutSeconds: "300"
+  maxRetries: "2"
+  langfuseHost: "https://cloud.langfuse.com"
+  resources:
+    requests: { cpu: 50m, memory: 192Mi }
+    limits: { memory: 512Mi }
+
+apiGateway:
+  image: api-gateway
+  port: 8000
+  resources:
+    requests: { cpu: 50m, memory: 128Mi }
+    limits: { memory: 256Mi }
+  service:
+    type: NodePort
+    port: 80
+    nodePort: 30080
+    annotations: {}
+
+mlflowServer:
+  image: mlflow-server
+  port: 5000
+  resources:
+    requests: { cpu: 50m, memory: 192Mi }
+    limits: { memory: 512Mi }
+  persistence:
+    enabled: false
+    size: 2Gi
