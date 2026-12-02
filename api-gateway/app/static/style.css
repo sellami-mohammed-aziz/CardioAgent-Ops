@@ -286,12 +286,22 @@ input[type="file"] { max-width: 100%; color: #526b7c; font-size: 12px; }
 .rag-available { color: #176d55; background: #edf8f3; }
 .rag-abstained { color: var(--warning); background: var(--warning-soft); }
 .rag-status p { margin: 7px 0 0; font-size: 13px; line-height: 1.45; overflow-wrap: anywhere; }
+.rag-status .rag-reason { white-space: pre-wrap; }
+.rag-warning-detail { font-weight: 650; }
 .rag-counts { margin: 10px 0; display: flex; gap: 8px; }
 .count-card { flex: 1; padding: 10px 8px; border: 1px solid var(--line); border-radius: 9px; color: #40586a; font-size: 12px; font-weight: 650; line-height: 1.35; text-align: center; }
 .abstention-notice { padding: 10px 11px; border-left: 3px solid #d99a2b; color: #77520d; background: #fffaf0; font-size: 12px; line-height: 1.45; }
+.rag-document-section { margin-top: 13px; }
+.rag-section-title, .report-section-title { margin: 0 0 8px; color: #284458; font-size: 14px; font-weight: 750; line-height: 1.35; }
+.rag-score-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(135px, 1fr)); gap: 7px; }
+.rag-score-card { min-width: 0; padding: 9px; display: grid; gap: 4px; border: 1px solid var(--line); border-radius: 9px; background: #fff; }
+.rag-rank, .rag-document-id, .rag-score-label { color: var(--muted); font-size: 11px; line-height: 1.35; overflow-wrap: anywhere; }
+.rag-rank { font-weight: 750; }
+.rag-score { color: var(--teal-dark); font-size: 18px; line-height: 1.15; }
+.rag-score-label { font-size: 10px; }
 .document-list { display: grid; gap: 8px; }
 .document-card { padding: 11px; border: 1px solid var(--line); border-radius: 10px; background: #fff; }
-.document-card h3 { margin: 0; color: #284458; font-size: 13px; line-height: 1.4; }
+.document-card h4 { margin: 4px 0; color: #284458; font-size: 13px; line-height: 1.4; }
 .document-source, .document-score { margin: 4px 0 0; color: var(--muted); font-size: 12px; }
 .document-score { color: var(--teal-dark); font-weight: 700; }
 .document-content { margin: 8px 0 0; color: #445969; font-size: 13px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -301,9 +311,12 @@ input[type="file"] { max-width: 100%; color: #526b7c; font-size: 12px; }
 .report-actions { display: flex; flex-wrap: wrap; gap: 7px; }
 .secondary-button { min-height: 36px; padding: 7px 11px; border: 1px solid #cfdee5; border-radius: 8px; color: #365367; background: #fff; font-size: 12px; font-weight: 700; cursor: pointer; transition: background .16s, border-color .16s, color .16s; }
 .secondary-button:hover { border-color: #8fc2c1; color: var(--teal-dark); background: #f4fbfa; }
-#reportResult { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 18px; align-items: start; }
+#reportResult { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px 18px; align-items: start; }
 #reportResult .report-status { grid-column: 1 / -1; }
-#reportResult .data-row { grid-template-columns: minmax(120px, .6fr) minmax(0, 1.4fr); padding: 7px 0; font-size: 14px; line-height: 1.4; }
+#reportResult .report-abstention { grid-column: 1 / -1; margin: 0; padding: 10px 12px; border-left: 3px solid #d99a2b; border-radius: 0 8px 8px 0; color: #77520d; background: #fff8e9; font-size: 13px; font-weight: 650; line-height: 1.45; }
+.report-section { min-width: 0; padding: 10px 12px; border: 1px solid #e4ecef; border-radius: 10px; background: #fff; }
+.report-section-title { margin-bottom: 4px; }
+#reportResult .data-row { grid-template-columns: minmax(105px, .65fr) minmax(0, 1.35fr); padding: 7px 0; font-size: 13px; line-height: 1.4; }
 .report-status { margin: 0 0 4px; }
 .disclaimer { margin: 10px 0 0; padding: 9px 11px; border-radius: 8px; color: #77520d; background: #fff8e9; font-size: 12px; line-height: 1.45; }
 footer { height: 26px; padding: 5px 20px; color: rgba(245, 250, 252, .9); font-size: 12px; text-align: center; text-shadow: 0 1px 8px rgba(5, 20, 38, .45); }
@@ -393,7 +406,7 @@ footer span { padding: 0 5px; color: #9cc9ca; }
     .agent-role { display: block; }
     .agent-card .data-row { grid-template-columns: 1fr; gap: 2px; }
     #reportResult { grid-template-columns: 1fr; }
-    #reportResult .report-status { grid-column: auto; }
+    #reportResult .report-status, #reportResult .report-abstention { grid-column: auto; }
     .report-heading { align-items: flex-start; }
 }
 
@@ -409,5 +422,6 @@ footer span { padding: 0 5px; color: #9cc9ca; }
     .dashboard .panel { break-inside: avoid; margin: 0 0 14px; padding: 14px; overflow: visible; border: 1px solid #ccc; box-shadow: none; }
     .report-panel { break-before: page; }
     .document-card, .agent-card { break-inside: avoid; }
-    .disclaimer { color: #333; background: #f5f5f5; }
+    .report-section, .rag-score-card { break-inside: avoid; }
+    .report-abstention, .disclaimer { color: #333; background: #f5f5f5; }
 }

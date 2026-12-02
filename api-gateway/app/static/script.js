@@ -126,6 +126,10 @@ function statusLabel(status) {
     return labels[status] || 'Non disponible';
 }
 
+function formatCount(value) {
+    return typeof value === 'number' && Number.isFinite(value) ? String(value) : 'Non fourni';
+}
+
 function renderAgents(result) {
     agentResults.replaceChildren();
     const audio = result.audio_context;
@@ -187,84 +191,166 @@ function renderAgents(result) {
 function renderRag(result) {
     ragResult.replaceChildren();
     const decision = result.rag_decision;
-    if (!decision) {
+    const abstained = result.rag_abstained === true;
+    if (!decision && !abstained) {
         ragResult.append(element('p', 'empty-state', 'Aucune décision RAG n’a été fournie dans la réponse.'));
         return;
     }
-    const state = element('div', `rag-status ${decision.status === 'available' ? 'rag-available' : 'rag-abstained'}`);
+
+    const state = element('div', `rag-status ${abstained ? 'rag-abstained' : 'rag-available'}`);
+    const statusLabels = {
+        available: 'Contexte disponible',
+        no_documents: 'Aucun document récupéré',
+        insufficient_relevance: 'Pertinence insuffisante'
+    };
+    const status = abstained
+        ? 'Abstention documentaire'
+        : (statusLabels[decision.status] || decision.status || 'Statut non fourni');
     state.append(
-        element('span', 'status-pill', decision.status),
-        element('p', '', decision.reason || 'Aucun détail fourni.')
+        element('span', `status-pill ${abstained ? 'status-abstained' : 'status-completed'}`, status),
+        element('p', 'rag-reason', decision.reason ?? 'Motif non fourni.')
     );
+    if (abstained) {
+        state.append(
+            element('p', 'rag-warning-detail', 'L’interprétation médicale n’a pas été réalisée. L’auditeur n’a pas été exécuté.'),
+            element('p', 'rag-warning-detail', 'Aucune conclusion clinique n’est disponible et ce résultat n’est pas un rapport médical validé.')
+        );
+    }
     ragResult.append(state);
 
     const counts = element('div', 'rag-counts');
     counts.append(
-        element('div', 'count-card', `${decision.retrieved_count ?? 0} documents récupérés`),
-        element('div', 'count-card', `${decision.accepted_count ?? 0} documents acceptés`)
+        element('div', 'count-card', `${formatCount(decision?.retrieved_count)} documents récupérés`),
+        element('div', 'count-card', `${formatCount(decision?.accepted_count)} documents acceptés`)
     );
     ragResult.append(counts);
-    if (Array.isArray(decision.raw_scores) && decision.raw_scores.length) {
-        const scoreList = element('dl', 'data-list');
-        appendValue(scoreList, 'Scores de pertinence retournés', decision.raw_scores.map((score) =>
-            typeof score === 'number' && Number.isFinite(score) ? score.toFixed(3) : score
-        ));
-        ragResult.append(scoreList);
-    }
-    if (result.rag_abstained) {
-        ragResult.append(element('p', 'abstention-notice', 'Le seuil de pertinence documentaire n’a pas été satisfait. Le pipeline s’est abstenu; aucune interprétation ne doit être considérée comme validée.'));
+
+    const rawScores = Array.isArray(decision?.raw_scores) ? decision.raw_scores : [];
+    if (rawScores.length) {
+        const scoreSection = element('section', 'rag-document-section');
+        scoreSection.append(
+            element('h3', 'rag-section-title', 'Scores des documents récupérés'),
+            element('p', 'muted-note', 'Scores de similarité/pertinence du RAG, et non des probabilités cliniques. Les identifiants ne sont pas fournis avec ces scores.')
+        );
+        const scoreGrid = element('div', 'rag-score-grid');
+        rawScores.forEach((score, index) => {
+            const card = element('article', 'rag-score-card');
+            card.append(
+                element('span', 'rag-rank', `Rang ${index + 1}`),
+                element('span', 'rag-document-id', 'ID : non fourni'),
+                element('strong', 'rag-score', typeof score === 'number' && Number.isFinite(score) ? score.toFixed(3) : 'Non fourni'),
+                element('span', 'rag-score-label', 'Score de similarité/pertinence — non probabiliste')
+            );
+            scoreGrid.append(card);
+        });
+        scoreSection.append(scoreGrid);
+        ragResult.append(scoreSection);
     }
 
-    const documents = Array.isArray(result.retrieved_documents) ? result.retrieved_documents : [];
+    const documents = Array.isArray(result.retrieved_documents)
+        ? result.retrieved_documents.filter((document) => document && typeof document === 'object')
+        : [];
+    const acceptedSection = element('section', 'rag-document-section');
+    acceptedSection.append(element('h3', 'rag-section-title', 'Documents acceptés'));
     if (!documents.length) {
-        ragResult.append(element('p', 'empty-state', 'Aucun document pertinent accepté n’est disponible.'));
-        return;
+        acceptedSection.append(element(
+            'p',
+            'empty-state',
+            Number(decision?.accepted_count) === 0
+                ? 'Aucun document n’a été accepté.'
+                : 'Aucun détail de document accepté n’a été transmis.'
+        ));
+    } else {
+        const list = element('div', 'document-list');
+        documents.forEach((document, index) => {
+            const card = element('article', 'document-card');
+            card.append(element('span', 'rag-rank', `Rang ${index + 1}`));
+            card.append(element('h4', '', document.title || 'Document accepté'));
+            appendValue(card, 'Identifiant', document.id || 'Non fourni');
+            appendValue(
+                card,
+                'Score de similarité/pertinence (non probabiliste)',
+                typeof document.score === 'number' && Number.isFinite(document.score)
+                    ? document.score.toFixed(3)
+                    : 'Non fourni'
+            );
+            appendValue(card, 'Source', document.source || 'Non fournie');
+            if (document.content) card.append(element('p', 'document-content', document.content));
+            list.append(card);
+        });
+        acceptedSection.append(list);
     }
-    const list = element('div', 'document-list');
-    documents.forEach((document) => {
-        const card = element('article', 'document-card');
-        card.append(
-            element('h3', '', document.title || document.id || 'Document ESC'),
-            element('p', 'document-source', document.source || 'Source non fournie')
-        );
-        if (typeof document.score === 'number') {
-            card.append(element('p', 'document-score', `Score de pertinence : ${document.score.toFixed(3)}`));
-        }
-        if (document.content) card.append(element('p', 'document-content', document.content));
-        list.append(card);
-    });
-    ragResult.append(list);
+    ragResult.append(acceptedSection);
 }
 
 function renderReport(result) {
     reportResult.replaceChildren();
     const approved = result.approved === true;
-    const status = result.rag_abstained
+    const abstained = result.rag_abstained === true;
+    const status = abstained
         ? 'Abstention documentaire'
         : (approved ? 'Audit approuvé' : 'Non approuvé par l’audit');
-    reportResult.append(element('p', `report-status ${approved && !result.rag_abstained ? 'badge-positive' : 'badge-warning'}`, status));
+    reportResult.append(element('p', `report-status ${approved && !abstained ? 'badge-positive' : 'badge-warning'}`, status));
 
-    if (result.question) appendValue(reportResult, 'Demande', result.question);
-    const analyst = result.analyst_output;
-    if (analyst?.problem_summary) appendValue(reportResult, 'Résumé de l’analyse', analyst.problem_summary);
+    if (abstained) {
+        reportResult.append(element(
+            'p',
+            'report-abstention',
+            'Aucune conclusion clinique n’a été établie. L’interprétation médicale n’a pas été réalisée et ce contenu n’est pas un rapport médical validé.'
+        ));
+    }
+
+    const addSection = (title, entries) => {
+        const section = element('section', 'report-section');
+        section.append(element('h3', 'report-section-title', title));
+        const details = element('dl', 'data-list report-data-list');
+        entries.forEach(([label, value]) => appendValue(details, label, value));
+        if (!details.childElementCount) return;
+        section.append(details);
+        reportResult.append(section);
+    };
+
+    addSection('Demande et analyse documentaire', [
+        ['Demande', result.question],
+        ['Résumé de l’analyse', result.analyst_output?.problem_summary],
+        ['Caractéristiques relevées', result.analyst_output?.key_symptoms_and_features],
+        ['Requête documentaire', result.analyst_output?.rag_search_query],
+        ['Motif de la décision RAG', result.rag_decision?.reason],
+        ['Documents récupérés', formatCount(result.rag_decision?.retrieved_count)],
+        ['Documents acceptés', formatCount(result.rag_decision?.accepted_count)]
+    ]);
+
     const audio = result.audio_context;
-    if (audio) {
-        appendValue(reportResult, 'Résultat audio', `${audio.predicted_class} — score ${audio.score?.value ?? 'non fourni'} (non probabiliste)`);
-    }
+    addSection('Résultats audio', audio ? [
+        ['Classe prédite', audio.predicted_class],
+        ['Score du modèle (non probabiliste)', audio.score?.value],
+        ['Cycles détectés', audio.n_cycles],
+        ['Durée du signal (secondes)', audio.signal_duration_seconds]
+    ] : [['Résultat', 'Aucun résultat audio transmis.']]);
+
     const cardiologist = result.cardiologist_output;
-    if (cardiologist) {
-        appendValue(reportResult, 'Interprétation', cardiologist.auscultation_summary);
-        appendValue(reportResult, 'Références documentaires', cardiologist.esc_guideline_references);
-        appendValue(reportResult, 'Éléments de suivi retournés', cardiologist.recommended_next_steps);
-        appendValue(reportResult, 'Confiance retournée', cardiologist.confidence_score);
-    }
+    addSection('Sortie du cardiologue', abstained ? [
+        ['Conclusion clinique', 'Aucune : interprétation non réalisée en raison de l’abstention documentaire.']
+    ] : (cardiologist ? [
+        ['Interprétation assistée', cardiologist.auscultation_summary],
+        ['Références documentaires', cardiologist.esc_guideline_references],
+        ['Hypothèses différentielles', cardiologist.differential_diagnosis],
+        ['Étapes de suivi retournées', cardiologist.recommended_next_steps],
+        ['Confiance retournée (non assimilée à une probabilité clinique)', cardiologist.confidence_score]
+    ] : [['Résultat', 'Aucune sortie du cardiologue retournée.']]));
+
     const audit = result.audit_output;
-    if (audit) {
-        appendValue(reportResult, 'Résultat de l’audit', audit.approved ? 'Approuvé' : 'Non approuvé');
-        appendValue(reportResult, 'Notes de l’audit', audit.critique_notes);
-    }
-    appendValue(reportResult, 'Mode d’exécution', result.execution_mode);
-    appendValue(reportResult, 'Révisions après audit', result.total_retries);
+    addSection('Audit', abstained
+        ? [['État', 'Non exécuté après abstention documentaire.']]
+        : (audit ? [
+            ['Résultat', audit.approved ? 'Approuvé' : 'Non approuvé'],
+            ['Notes', audit.critique_notes]
+        ] : [['Résultat', 'Aucune sortie d’audit retournée.']]));
+
+    addSection('Exécution', [
+        ['Mode d’exécution', result.execution_mode],
+        ['Révisions après audit', result.total_retries]
+    ]);
 }
 
 function showRequestStatus(message, kind) {
