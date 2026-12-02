@@ -19,6 +19,8 @@ env:
   NAMESPACE: cardioagent
   RELEASE: cardio
   SECRET_NAME: cardio-secrets
+  HF_MODEL: sentence-transformers/all-MiniLM-L6-v2
+  HF_REVISION: main   # idealement : un hash de commit du modele (reproductibilite)
 
 jobs:
   # ------------------------------------------------------------ 1. TESTS (Continuous Testing)
@@ -48,6 +50,27 @@ jobs:
         run: pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
       - name: Dependances
         run: pip install -r requirements.txt pytest-cov
+
+      # --- Tokenizer Hugging Face : les tests le chargent en local_files_only=True ---
+      - name: Cache Hugging Face (tokenizer)
+        if: matrix.service == 'vector-db'
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/huggingface
+          key: hf-all-MiniLM-L6-v2-${{ env.HF_REVISION }}
+      - name: Pre-telecharger le tokenizer (sans les poids du modele)
+        if: matrix.service == 'vector-db'
+        run: |
+          python - <<'PY'
+          import os
+          from huggingface_hub import snapshot_download
+          snapshot_download(
+              os.environ["HF_MODEL"],
+              revision=os.environ["HF_REVISION"],
+              allow_patterns=["*.json", "*.txt"],
+          )
+          PY
+
       - name: Pytest + couverture
         env:
           PYTHONPATH: .
@@ -98,6 +121,7 @@ jobs:
           - { service: agent-orchestrator, dockerfile: Dockerfile }
           - { service: api-gateway, dockerfile: Dockerfile }
           - { service: mlflow-server, dockerfile: Dockerfile }
+          - { service: llm-server, dockerfile: Dockerfile }
     steps:
       - uses: actions/checkout@v4
       - name: Preparer final_bundle (si absent)
@@ -140,6 +164,9 @@ jobs:
     permissions:
       contents: read
       id-token: write                # authentification JWT/OIDC aupres de HashiCorp Vault
+    defaults:
+      run:
+        shell: bash                  # runner Windows : evite PowerShell (mkdir -p, boucles for ... do)
     steps:
       - uses: actions/checkout@v4
 
@@ -165,7 +192,7 @@ jobs:
         run: |
           mkdir -p audio-engine/final_bundle
           minikube image build -f dockerfile -t "cardioagent-local/audio-engine:latest" ./audio-engine
-          for svc in vector-db agent-orchestrator api-gateway mlflow-server; do
+          for svc in vector-db agent-orchestrator api-gateway mlflow-server llm-server; do
             minikube image build -t "cardioagent-local/${svc}:latest" "./${svc}"
           done
 
