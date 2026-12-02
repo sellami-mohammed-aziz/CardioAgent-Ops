@@ -1,0 +1,201 @@
+name: mlops-ci-cd
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  CHART_DIR: helm/cardioagent-ops
+  NAMESPACE: cardioagent
+  RELEASE: cardio
+  SECRET_NAME: cardio-secrets
+
+jobs:
+  # ------------------------------------------------------------ 1. TESTS (Continuous Testing)
+  test:
+    name: Pytest ${{ matrix.service }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { service: agent-orchestrator, python: "3.11" }
+          - { service: vector-db, python: "3.10" }
+          - { service: api-gateway, python: "3.11" }
+          - { service: audio-engine, python: "3.11" }
+    defaults:
+      run:
+        working-directory: ${{ matrix.service }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+          cache-dependency-path: ${{ matrix.service }}/requirements.txt
+      - name: PyTorch CPU (evite 2 Go de CUDA pour sentence-transformers / audio-engine)
+        if: matrix.service == 'vector-db' || matrix.service == 'audio-engine'
+        run: pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+      - name: Dependances
+        run: pip install -r requirements.txt pytest-cov
+      - name: Pytest + couverture
+        env:
+          PYTHONPATH: .
+          MOCK_MODE: "true"
+          ENABLE_TRACING: "false"
+        run: |
+          if [ "${{ matrix.service }}" = "agent-orchestrator" ] || [ "${{ matrix.service }}" = "vector-db" ]; then
+            pytest tests -q --cov=app --cov-report=term-missing --cov-report=xml --cov-fail-under=60
+          else
+            pytest tests -q --cov=app --cov-report=term-missing --cov-report=xml
+          fi
+      - name: Resume de couverture
+        if: always()
+        run: |
+          echo "### Couverture ${{ matrix.service }}" >> "$GITHUB_STEP_SUMMARY"
+          coverage report --format=markdown >> "$GITHUB_STEP_SUMMARY" || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: coverage-${{ matrix.service }}
+          path: ${{ matrix.service }}/coverage.xml
+
+  # ------------------------------------------------------------ 2. HELM LINT & TEMPLATE
+  helm-lint:
+    name: Helm lint + template (Minikube)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/setup-helm@v4
+      - run: |
+          helm lint "$CHART_DIR" -f "$CHART_DIR/values-minikube.yaml"
+          helm template "$RELEASE" "$CHART_DIR" -f "$CHART_DIR/values-minikube.yaml" > /dev/null
+
+  # ------------------------------------------------------------ 3. BUILD DES 6 MICRO-SERVICES
+  build:
+    name: Build ${{ matrix.service }}
+    needs: [test, helm-lint]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { service: vector-db, dockerfile: Dockerfile }
+          - { service: audio-engine, dockerfile: dockerfile }
+          - { service: agent-orchestrator, dockerfile: Dockerfile }
+          - { service: api-gateway, dockerfile: Dockerfile }
+          - { service: mlflow-server, dockerfile: Dockerfile }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Preparer final_bundle (si absent)
+        if: matrix.service == 'audio-engine'
+        run: mkdir -p audio-engine/final_bundle
+      - name: Prefixe d'image
+        id: meta
+        run: echo "prefix=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/cardioagent-ops" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@v3
+      - name: Login GHCR
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build (et push sur main)
+        uses: docker/build-push-action@v6
+        with:
+          context: ./${{ matrix.service }}
+          file: ./${{ matrix.service }}/${{ matrix.dockerfile }}
+          provenance: false
+          push: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
+          tags: |
+            ${{ steps.meta.outputs.prefix }}/${{ matrix.service }}:${{ github.sha }}
+            ${{ steps.meta.outputs.prefix }}/${{ matrix.service }}:latest
+          cache-from: type=gha,scope=${{ matrix.service }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.service }}
+
+  # ------------------------------------------------------------ 4. DEPLOY SUR MINIKUBE (secrets via HashiCorp Vault)
+  deploy:
+    name: Deploy sur Minikube (secrets via HashiCorp Vault)
+    needs: build
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: [self-hosted, minikube]
+    environment: minikube-local
+    concurrency:
+      group: deploy-minikube
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write                # authentification JWT/OIDC aupres de HashiCorp Vault
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Lire les secrets dans HashiCorp Vault
+        uses: hashicorp/vault-action@v3
+        with:
+          url: ${{ vars.VAULT_ADDR }}
+          method: jwt
+          path: jwt
+          role: github-cardioagent
+          jwtGithubAudience: vault-cardioagent
+          secrets: |
+            secret/data/cardioagent/app langfuse_public_key | LANGFUSE_PUBLIC_KEY ;
+            secret/data/cardioagent/app langfuse_secret_key | LANGFUSE_SECRET_KEY
+
+      - name: Verifier Minikube et le contexte kubectl
+        run: |
+          minikube status
+          kubectl config use-context minikube
+          kubectl get nodes -o wide
+
+      - name: Build des images locales dans Minikube
+        run: |
+          mkdir -p audio-engine/final_bundle
+          minikube image build -f dockerfile -t "cardioagent-local/audio-engine:latest" ./audio-engine
+          for svc in vector-db agent-orchestrator api-gateway mlflow-server; do
+            minikube image build -t "cardioagent-local/${svc}:latest" "./${svc}"
+          done
+
+      - name: Namespace + Secret Kubernetes (genere depuis Vault)
+        run: |
+          kubectl create namespace "$NAMESPACE" --dry-run=client -o yaml | kubectl apply -f -
+          kubectl -n "$NAMESPACE" create secret generic "$SECRET_NAME" \
+            --from-literal=LANGFUSE_PUBLIC_KEY="$LANGFUSE_PUBLIC_KEY" \
+            --from-literal=LANGFUSE_SECRET_KEY="$LANGFUSE_SECRET_KEY" \
+            --dry-run=client -o yaml | kubectl apply -f -
+
+      - name: Helm upgrade --install sur Minikube
+        run: |
+          helm upgrade --install "$RELEASE" "$CHART_DIR" \
+            --namespace "$NAMESPACE" \
+            -f "$CHART_DIR/values-minikube.yaml" \
+            --set global.secretName="$SECRET_NAME" \
+            --atomic --wait --timeout 15m
+
+      - name: Smoke test sur Minikube
+        run: |
+          MINIKUBE_IP=$(minikube ip)
+          NODE_PORT=$(kubectl -n "$NAMESPACE" get svc "${RELEASE}-api-gateway" -o jsonpath='{.spec.ports[0].nodePort}')
+          curl --fail --silent --show-error --retry 10 --retry-delay 5 --retry-connrefused \
+               "http://${MINIKUBE_IP}:${NODE_PORT}/health" | tee health.json
+          echo "API deployee sur Minikube : http://${MINIKUBE_IP}:${NODE_PORT}" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Diagnostics en cas d'echec
+        if: failure()
+        run: |
+          kubectl -n "$NAMESPACE" get pods -o wide || true
+          kubectl -n "$NAMESPACE" describe pods | tail -n 100 || true
+          kubectl -n "$NAMESPACE" get events --sort-by=.lastTimestamp | tail -n 30 || true

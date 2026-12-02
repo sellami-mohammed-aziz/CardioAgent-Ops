@@ -1,0 +1,110 @@
+{{- $c := dict "root" . "component" "llm-server" -}}
+{{- $svc := include "cardio.svc" $c -}}
+{{- $v := .Values.llmServer -}}
+{{- if ne (toString ($v.enabled | default true)) "false" -}}
+{{- if $v.persistence.enabled }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ $svc }}-models
+  labels:
+    {{- include "cardio.labels" $c | nindent 4 }}
+spec:
+  accessModes: ["ReadWriteOnce"]
+  {{- with .Values.global.storageClass }}
+  storageClassName: {{ . }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ $v.persistence.size }}
+---
+{{- end }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $svc }}
+  labels:
+    {{- include "cardio.labels" $c | nindent 4 }}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate            # volume RWO + peu de RAM : jamais deux pods en meme temps
+  selector:
+    matchLabels:
+      {{- include "cardio.selectorLabels" $c | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "cardio.selectorLabels" $c | nindent 8 }}
+    spec:
+      {{- with $v.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: ollama
+          image: {{ include "cardio.image" (dict "root" . "image" $v.image) }}
+          imagePullPolicy: {{ .Values.global.imagePullPolicy }}
+          ports:
+            - name: http
+              containerPort: {{ $v.port }}
+          env:
+            - name: OLLAMA_HOST
+              value: "0.0.0.0:{{ $v.port }}"
+            - name: BASE_MODEL
+              value: {{ $v.baseModel | quote }}
+            - name: MODEL_NAME
+              value: {{ $v.modelName | quote }}
+            - name: OLLAMA_KEEP_ALIVE
+              value: {{ $v.keepAlive | quote }}
+            - name: OLLAMA_NUM_PARALLEL
+              value: "1"
+            - name: OLLAMA_MAX_LOADED_MODELS
+              value: "1"
+          # Le pod devient Ready seulement quand le modele cardio-llm existe
+          startupProbe:
+            exec:
+              command: ["/bin/sh", "-c", "ollama list | grep -q \"^$MODEL_NAME\""]
+            periodSeconds: 10
+            timeoutSeconds: 10
+            failureThreshold: 150        # jusqu'a 25 min pour le telechargement initial
+          readinessProbe:
+            exec:
+              command: ["/bin/sh", "-c", "ollama list | grep -q \"^$MODEL_NAME\""]
+            periodSeconds: 15
+            timeoutSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /
+              port: http
+            periodSeconds: 30
+            failureThreshold: 6
+          resources:
+            {{- toYaml $v.resources | nindent 12 }}
+          volumeMounts:
+            - name: models
+              mountPath: /root/.ollama
+      volumes:
+        - name: models
+          {{- if $v.persistence.enabled }}
+          persistentVolumeClaim:
+            claimName: {{ $svc }}-models
+          {{- else }}
+          emptyDir: {}
+          {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $svc }}
+  labels:
+    {{- include "cardio.labels" $c | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "cardio.selectorLabels" $c | nindent 4 }}
+  ports:
+    - name: http
+      port: {{ $v.port }}
+      targetPort: http
+{{- end }}

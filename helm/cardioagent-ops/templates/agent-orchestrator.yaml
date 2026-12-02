@@ -1,0 +1,93 @@
+{{- $c := dict "root" . "component" "agent-orchestrator" -}}
+{{- $svc := include "cardio.svc" $c -}}
+{{- $v := .Values.agentOrchestrator -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $svc }}
+  labels:
+    {{- include "cardio.labels" $c | nindent 4 }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "cardio.selectorLabels" $c | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "cardio.selectorLabels" $c | nindent 8 }}
+    spec:
+      {{- with $v.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: orchestrator
+          image: {{ include "cardio.image" (dict "root" . "image" $v.image) }}
+          imagePullPolicy: {{ .Values.global.imagePullPolicy }}
+          ports:
+            - name: http
+              containerPort: {{ $v.port }}
+          env:
+            # Variables lues par app/config.py
+            - name: LLM_SERVER_URL
+              value: "http://{{ include "cardio.svc" (dict "root" . "component" "llm-server") }}:{{ .Values.llmServer.port }}"
+            - name: LLM_MODEL
+              value: {{ .Values.llmServer.modelName | quote }}
+            - name: VECTOR_DB_URL
+              value: "http://{{ include "cardio.svc" (dict "root" . "component" "vector-db") }}:{{ .Values.vectorDb.port }}"
+            - name: AUDIO_ENGINE_URL
+              value: "http://{{ include "cardio.svc" (dict "root" . "component" "audio-engine") }}:{{ .Values.audioEngine.port }}/predict"
+            - name: MLFLOW_TRACKING_URI
+              value: "http://{{ include "cardio.svc" (dict "root" . "component" "mlflow-server") }}:{{ .Values.mlflowServer.port }}"
+            - name: COLLECTION_NAME
+              value: {{ .Values.vectorDb.collection | quote }}
+            - name: MOCK_MODE
+              value: {{ $v.mockMode | quote }}
+            - name: ENABLE_TRACING
+              value: {{ $v.enableTracing | quote }}
+            - name: TIMEOUT_SECONDS
+              value: {{ $v.timeoutSeconds | quote }}
+            - name: MAX_RETRIES
+              value: {{ $v.maxRetries | quote }}
+            - name: LANGFUSE_HOST
+              value: {{ $v.langfuseHost | quote }}
+            - name: LANGFUSE_PUBLIC_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.global.secretName }}
+                  key: LANGFUSE_PUBLIC_KEY
+            - name: LANGFUSE_SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.global.secretName }}
+                  key: LANGFUSE_SECRET_KEY
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 10
+            failureThreshold: 6
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 30
+            periodSeconds: 30
+          resources:
+            {{- toYaml $v.resources | nindent 12 }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $svc }}
+  labels:
+    {{- include "cardio.labels" $c | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "cardio.selectorLabels" $c | nindent 4 }}
+  ports:
+    - name: http
+      port: {{ $v.port }}
+      targetPort: http
