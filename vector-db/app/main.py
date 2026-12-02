@@ -1,10 +1,11 @@
 import logging
 from functools import lru_cache
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 from fastapi import Depends, FastAPI, HTTPException, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.config import settings
+from app.initialize_qdrant import index_documents
 from app.vector_store import VectorStoreManager
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
@@ -27,6 +28,8 @@ class SearchQuery(BaseModel):
 
 
 class DocumentItem(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
     id: Optional[str] = None
     title: str
     content: str
@@ -78,11 +81,18 @@ def ingest_documents(
     vector_store: VectorStoreManager = Depends(get_vector_store),
 ):
     try:
-        docs_dict = [doc.model_dump() for doc in payload.documents]
-        added_count = vector_store.add_documents(docs_dict)
+        docs_dict: List[Dict[str, Any]] = [
+            doc.model_dump(exclude_unset=True) for doc in payload.documents
+        ]
+        result = index_documents(docs_dict, vector_store=vector_store)
         return {
-            "message": f"Successfully ingested {added_count} documents into Qdrant collection.",
-            "total_vectors": vector_store.get_vector_count()
+            "message": (
+                f"Successfully ingested {result['chunks']} chunks from "
+                f"{result['source_documents']} documents into Qdrant collection."
+            ),
+            "source_documents": result["source_documents"],
+            "chunks": result["chunks"],
+            "total_vectors": vector_store.get_vector_count(),
         }
     except Exception as e:
         logger.exception("Error ingesting documents")

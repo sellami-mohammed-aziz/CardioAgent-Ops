@@ -1,8 +1,14 @@
 import json
 import logging
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Sequence
 
+from app.chunk_adapter import adapt_chunk
+from app.chunking import (
+    BatchChunkingResult,
+    ChunkingError,
+    MedicalDocumentChunker,
+)
 from app.config import settings
 from app.vector_store import VectorStoreManager
 
@@ -41,10 +47,52 @@ def load_documents(data_path: str) -> List[Dict[str, Any]]:
 def initialize_qdrant(
     data_path: Optional[str] = None,
     vector_store: Optional[VectorStoreManager] = None,
+    chunker: Optional[MedicalDocumentChunker] = None,
 ) -> Dict[str, int]:
     documents = load_documents(data_path or settings.data_path)
+    return index_documents(documents, vector_store=vector_store, chunker=chunker)
+
+
+def index_documents(
+    documents: Sequence[Dict[str, Any]],
+    vector_store: Optional[VectorStoreManager] = None,
+    chunker: Optional[MedicalDocumentChunker] = None,
+) -> Dict[str, int]:
+    active_chunker = chunker if chunker is not None else MedicalDocumentChunker()
+    batch: BatchChunkingResult = active_chunker.chunk_documents(documents)
+    if not batch.fully_valid:
+        failures = []
+        for result in batch.documents:
+            if result.status == "valid":
+                continue
+            item = {
+                "document_id": result.document_id,
+                "status": result.status,
+            }
+            if result.error is not None:
+                item["error"] = str(result.error)
+            if result.review_items:
+                item["review_reasons"] = [
+                    review.get("reason") for review in result.review_items
+                ]
+            failures.append(item)
+        raise ChunkingError(
+            "Refusing to index an incomplete or invalid chunk batch: "
+            f"{failures}"
+        )
+
+    chunks = [
+        adapt_chunk(chunk)
+        for document_result in batch.documents
+        for chunk in document_result.chunks
+    ]
     store = vector_store if vector_store is not None else VectorStoreManager()
-    return store.index_documents(documents)
+    result = store.index_documents(chunks)
+    return {
+        **result,
+        "source_documents": len(documents),
+        "chunks": len(chunks),
+    }
 
 
 def main() -> int:
@@ -59,11 +107,13 @@ def main() -> int:
         return 1
 
     logger.info(
-        "Qdrant ESC initialization complete: indexed=%s updated=%s skipped=%s total=%s",
+        "Qdrant ESC initialization complete: indexed=%s updated=%s skipped=%s "
+        "source_documents=%s chunks=%s",
         result["indexed"],
         result["updated"],
         result["skipped"],
-        result["total"],
+        result.get("source_documents", 0),
+        result.get("chunks", result["total"]),
     )
     return 0
 

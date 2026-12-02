@@ -347,6 +347,14 @@ async def test_vector_client_uses_qdrant_collection(monkeypatch):
             return list(self)
 
     class FakeEmbeddingModel:
+        def __init__(self, model_name, revision, local_files_only, device):
+            calls["model"] = {
+                "model_name": model_name,
+                "revision": revision,
+                "local_files_only": local_files_only,
+                "device": device,
+            }
+
         def get_sentence_embedding_dimension(self):
             return 2
 
@@ -382,24 +390,40 @@ async def test_vector_client_uses_qdrant_collection(monkeypatch):
                 points=[
                     SimpleNamespace(
                         id="point-1",
-                        payload={"title": "Guideline"},
+                        payload={"title": "Guideline", "record_type": "chunk"},
                         score=0.9,
                     )
                 ]
             )
 
     monkeypatch.setattr(vector_module, "QdrantClient", FakeQdrantClient)
+    monkeypatch.setattr(vector_module, "SentenceTransformer", FakeEmbeddingModel)
     client = VectorDBClient("http://vector-db:6333")
-    client.embedding_model = FakeEmbeddingModel()
     monkeypatch.setattr(llm_module.settings, "collection_name", "test-guidelines")
 
     results = await client.search("test query", top_k=2)
 
     assert calls["url"] == "http://vector-db:6333"
     assert calls["timeout"] == llm_module.settings.timeout_seconds
+    assert calls["model"] == {
+        "model_name": "sentence-transformers/all-MiniLM-L6-v2",
+        "revision": "main",
+        "local_files_only": True,
+        "device": "cpu",
+    }
     assert calls["query"]["query"] == [0.1, 0.2]
     assert calls["query"]["collection_name"] == "test-guidelines"
-    assert results == [{"title": "Guideline", "id": "point-1", "score": 0.9}]
+    query_filter = calls["query"]["query_filter"]
+    assert query_filter.must[0].key == "record_type"
+    assert query_filter.must[0].match.value == "chunk"
+    assert results == [
+        {
+            "title": "Guideline",
+            "record_type": "chunk",
+            "id": "point-1",
+            "score": 0.9,
+        }
+    ]
 
 
 @pytest.mark.asyncio

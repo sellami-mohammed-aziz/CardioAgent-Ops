@@ -29,6 +29,7 @@ class EmbeddingEngine:
                 self.model_name,
                 revision=self.model_revision,
                 local_files_only=True,
+                device="cpu",
             )
         except Exception as exc:
             logger.exception("Could not load the configured local embedding model")

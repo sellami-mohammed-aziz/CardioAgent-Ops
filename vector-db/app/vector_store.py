@@ -129,17 +129,13 @@ class VectorStoreManager:
             seen_ids.add(document_id)
 
             prepared_text = self.prepare_text(doc)
-            point_payload = {
-                "id": document_id,
-                "title": doc.get("title", ""),
-                "content": doc.get("content", ""),
-                "source": doc.get(
-                    "source",
-                    "Société Européenne de Cardiologie (ESC)",
-                ),
-                "category": doc.get("category", "Général"),
-                "keywords": doc.get("keywords") or [],
-            }
+            point_payload = dict(doc)
+            point_payload.setdefault(
+                "source",
+                "Société Européenne de Cardiologie (ESC)",
+            )
+            point_payload.setdefault("category", "Général")
+            point_payload.setdefault("keywords", [])
             prepared_documents.append(
                 {
                     "document_id": document_id,
@@ -219,6 +215,10 @@ class VectorStoreManager:
                 )
             )
 
+        retired_count = self._retire_stale_chunks(prepared_documents)
+        if retired_count:
+            logger.info("Marked %s superseded chunks as inactive", retired_count)
+
         if points_to_upsert:
             self.client.upsert(
                 collection_name=self.collection_name,
@@ -263,19 +263,84 @@ class VectorStoreManager:
                     f"Qdrant verification failed for document '{document_id}'"
                 )
 
+    def _retire_stale_chunks(
+        self,
+        documents: Sequence[Dict[str, Any]],
+    ) -> int:
+        chunks_by_document: Dict[str, set] = {}
+        for document in documents:
+            payload = document["payload"]
+            if payload.get("record_type") != "chunk":
+                continue
+            source_id = payload.get("document_id")
+            if isinstance(source_id, str) and source_id:
+                chunks_by_document.setdefault(source_id, set()).add(
+                    document["point_id"]
+                )
+
+        retired_ids = []
+        for source_id, active_point_ids in chunks_by_document.items():
+            scroll_filter = qmodels.Filter(
+                must=[
+                    qmodels.FieldCondition(
+                        key="record_type",
+                        match=qmodels.MatchValue(value="chunk"),
+                    ),
+                    qmodels.FieldCondition(
+                        key="document_id",
+                        match=qmodels.MatchValue(value=source_id),
+                    ),
+                ]
+            )
+            offset = None
+            while True:
+                points, offset = self.client.scroll(
+                    collection_name=self.collection_name,
+                    scroll_filter=scroll_filter,
+                    limit=256,
+                    offset=offset,
+                    with_payload=True,
+                    with_vectors=False,
+                )
+                retired_ids.extend(
+                    str(point.id)
+                    for point in points
+                    if str(point.id) not in active_point_ids
+                )
+                if offset is None:
+                    break
+
+        for start in range(0, len(retired_ids), 256):
+            self.client.set_payload(
+                collection_name=self.collection_name,
+                points=retired_ids[start : start + 256],
+                payload={"record_type": "stale_chunk"},
+                wait=True,
+            )
+        return len(retired_ids)
+
     def add_documents(self, documents: List[Dict[str, Any]]) -> int:
         result = self.index_documents(documents)
         return result["total"]
 
     def search_similarity(self, query: str, top_k: int = 5) -> List[Dict[str, Any]]:
         query_vector = self.embedding_engine.embed_text(query)
-        search_results = self.client.search(
+        search_results = self.client.query_points(
             collection_name=self.collection_name,
-            query_vector=query_vector,
+            query=query_vector,
             limit=top_k,
+            with_payload=True,
+            query_filter=qmodels.Filter(
+                must=[
+                    qmodels.FieldCondition(
+                        key="record_type",
+                        match=qmodels.MatchValue(value="chunk"),
+                    )
+                ]
+            ),
         )
         results = []
-        for hit in search_results:
+        for hit in search_results.points:
             doc = dict(hit.payload or {})
             doc.pop(EMBEDDING_FINGERPRINT_FIELD, None)
             doc.pop(DOCUMENT_FINGERPRINT_FIELD, None)

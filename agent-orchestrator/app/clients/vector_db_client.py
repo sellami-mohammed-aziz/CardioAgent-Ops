@@ -59,6 +59,7 @@ class VectorDBClient:
                 settings.embedding_model_name,
                 revision=settings.embedding_model_revision,
                 local_files_only=True,
+                device="cpu",
             )
             model_dimension = self.embedding_model.get_sentence_embedding_dimension()
             if model_dimension != settings.vector_dimension:
@@ -82,6 +83,14 @@ class VectorDBClient:
             query=query_vector,
             limit=top_k,
             with_payload=True,
+            query_filter=models.Filter(
+                must=[
+                    models.FieldCondition(
+                        key="record_type",
+                        match=models.MatchValue(value="chunk"),
+                    )
+                ]
+            ),
         )
         documents = []
         for point in response.points:

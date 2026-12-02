@@ -68,7 +68,21 @@ def test_search_endpoint_uses_store_dependency(client):
     assert response.json()["documents"][0]["id"] == "esc-1"
 
 
-def test_ingest_endpoint_uses_store_dependency(client):
+def test_ingest_endpoint_uses_chunked_indexing_and_preserves_metadata(
+    client,
+    monkeypatch,
+):
+    indexed = {}
+
+    def fake_index_documents(documents, vector_store):
+        indexed["documents"] = documents
+        indexed["vector_store"] = vector_store
+        return {
+            "source_documents": len(documents),
+            "chunks": 1,
+        }
+
+    monkeypatch.setattr(main_module, "index_documents", fake_index_documents)
     response = client.post(
         "/ingest",
         json={
@@ -78,6 +92,7 @@ def test_ingest_endpoint_uses_store_dependency(client):
                     "title": "Test",
                     "content": "Content",
                     "keywords": [],
+                    "section": "Section 1",
                 }
             ]
         },
@@ -85,6 +100,10 @@ def test_ingest_endpoint_uses_store_dependency(client):
 
     assert response.status_code == 201
     assert response.json()["total_vectors"] == 2
+    assert response.json()["source_documents"] == 1
+    assert response.json()["chunks"] == 1
+    assert indexed["documents"][0]["section"] == "Section 1"
+    assert isinstance(indexed["vector_store"], FakeVectorStore)
 
 
 def test_documents_endpoint_uses_store_dependency(client):
